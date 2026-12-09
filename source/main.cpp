@@ -1,0 +1,292 @@
+// ***************************************************************************************
+//  imterm : a terminal emulator drawn with Dear ImGui.
+//
+//  One window, one terminal.  The terminal itself (terminal.cpp, regis_plot.h, regis_draw.h)
+//  and its ImGui widget (widgets_terminal.cpp) come from rasfled2 and are kept in the same
+//  structure, so that when imterm is good it can go back into rasfled.
+//  What is new here is only this file: the window, the fonts and the frame loop.
+// ***************************************************************************************
+
+#include <cstdio>
+#include <cstdlib>
+#include <cfloat>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <vector>
+#include <string>
+
+#include <GLFW/glfw3.h>
+
+#include "imgui.h"
+#include "imgui_impl_glfw.h"
+#include "imgui_impl_opengl3.h"
+
+#include "system.h"
+#include "screen4_helper.h"
+#include "widgets_terminal.h"
+
+static const float CONSOLE_FONT_SIZE = 18.0f;
+
+static void glfw_error_callback(int error, const char *description)
+{
+  fprintf(stderr, "GLFW Error %d: %s\n", error, description);
+}
+
+static const ImWchar glyph_ranges[] =
+{
+  0x0020, 0x00FF,       // Basic Latin
+  0x2000, 0x206F,       // General Punctuation
+  0x2190, 0x21FF,       // Arrows
+  0x2200, 0x22FF,       // Mathematical Operators
+  0x2300, 0x23FF,       // Miscellaneous Technical
+  0x2500, 0x257F,       // Box Drawing
+  0x2580, 0x25FF,       // Block Elements + Geometric Shapes
+  0x2800, 0x28FF,       // Braille Patterns
+  0x2B00, 0x2BFF,       // Miscellaneous Symbols and Arrows
+  0x0370, 0x03FF,       // Greek
+  0,
+};
+
+
+// Half-width katakana (vtshow's matrix scene, many Japanese terminal programs).  DejaVu Sans Mono has none; Noto Sans CJK does, and
+//  draws them half an em wide, so they are widened to the width of one cell like the symbols.
+static const ImWchar halfwidth_ranges[] =
+{
+  0xFF61, 0xFF9F,
+  0,
+};
+
+// The file is read once and shared by every console font that merges from it (it is about 20 MB).
+static const std::vector<char>& cjk_font_data()
+{
+  static std::vector<char> data;
+  static bool tried = false;
+  if (!tried)
+  {
+    tried = true;
+    std::ifstream file("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", std::ios::binary);
+    if (file)
+    {
+      data.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    }
+    else
+    {
+      fprintf(stderr, "[Warning] NotoSansCJK-Regular.ttc not found.  Used for half-width katakana.\n");
+    }
+  }
+  return data;
+}
+
+// Merge the fallback glyphs into a console font: symbols (Noto Symbols 2) and half-width katakana (Noto Sans CJK), each forced to the
+//  width of one cell.
+static void merge_console_fallbacks(ImGuiIO &io, ImFont *Console, float Size)
+{
+#if IMGUI_VERSION_NUM < 19200
+  io.Fonts->Build();    // The width of "A" is needed below.
+#endif
+  const float mono_width = Console->CalcTextSizeA(Size, FLT_MAX, 0.0f, "A").x;
+
+  ImFontConfig config;
+  config.MergeMode = true;
+  config.GlyphMinAdvanceX = mono_width;
+  config.GlyphMaxAdvanceX = mono_width;
+
+  const char *noto_path = "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf";
+  if (std::filesystem::exists(noto_path))
+  {
+    io.Fonts->AddFontFromFileTTF(noto_path, Size, &config, glyph_ranges);
+  }
+
+  const std::vector<char> &cjk = cjk_font_data();
+  if (cjk.empty() == false)
+  {
+    config.FontDataOwnedByAtlas = false;          // shared, not the atlas's to free
+    config.FontNo = 0;                            // Noto Sans CJK JP
+    io.Fonts->AddFontFromMemoryTTF((void*)cjk.data(), (int)cjk.size(), Size, &config, halfwidth_ranges);
+  }
+#if IMGUI_VERSION_NUM < 19200
+  io.Fonts->Build();
+#endif
+}
+
+// The same font in bold, italic and both, for cells that have those attributes (same width, so the grid holds).  Not found: nullptr, and
+//  the plain font is used for them.
+static ImFont* load_console_variant(ImGuiIO &io, const char *path, float size)
+{
+  if (!std::filesystem::exists(path))
+  {
+    return nullptr;
+  }
+  ImFontConfig config;
+  config.MergeMode = false;
+  ImFont *font = io.Fonts->AddFontFromFileTTF(path, size, &config, glyph_ranges);
+  if (font != nullptr)
+  {
+    merge_console_fallbacks(io, font, size);
+  }
+  return font;
+}
+
+// The console font, loaded the way rasfled2's screen4.cpp loads it: DejaVu Sans Mono, the
+//  symbol ranges a terminal needs, and NotoSansSymbols2 merged in with every symbol forced
+//  to the width of one character.
+static ImFont* load_console_font(ImGuiIO &io, float size)
+{
+  ImFontConfig config;
+  config.MergeMode = false;
+
+  ImFont *console = io.Fonts->AddFontFromFileTTF("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                                                  size, &config, glyph_ranges);
+  if (console == nullptr)
+  {
+    fprintf(stderr, "[Warning] DejaVuSansMono not found.  Using the ImGui default font.\n");
+    return io.Fonts->AddFontDefault();
+  }
+
+  merge_console_fallbacks(io, console, size);
+
+  return console;
+}
+
+int main()
+{
+  system_data sdSysData;
+
+  glfwSetErrorCallback(glfw_error_callback);
+
+#if defined(GLFW_PLATFORM_X11)
+  // GLFW 3.4 on Wayland crashes in glfwTerminate (wl_display_disconnect) on this desktop,
+  //  so use X11 (XWayland).  IMTERM_PLATFORM=wayland (or auto) picks GLFW's own choice.
+  {
+    const char *platform = getenv("IMTERM_PLATFORM");
+    if (platform == nullptr || std::string(platform) == "x11")
+    {
+      glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_X11);
+    }
+    else if (std::string(platform) == "wayland")
+    {
+      glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_WAYLAND);
+    }
+  }
+#endif
+
+  if (!glfwInit())
+  {
+    fprintf(stderr, "Graphics Set Error\n");
+    return 2;
+  }
+
+  // OpenGL 3.0 + GLSL 130 on a desktop.  (rasfled uses ES 3.0 on the Pi.)
+  const char *glsl_version = "#version 130";
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
+
+  // The window starts at the size of the default grid (set after the first frame, when the font is known); after that the grid follows the window.
+  GLFWwindow *window = glfwCreateWindow(900, 520, "imterm", nullptr, nullptr);
+  if (window == nullptr)
+  {
+    fprintf(stderr, "Window Error\n");
+    glfwTerminate();
+    return 2;
+  }
+  glfwSetWindowSizeLimits(window, 300, 150, GLFW_DONT_CARE, GLFW_DONT_CARE);
+  glfwMakeContextCurrent(window);
+  glfwSwapInterval(1);
+
+  IMGUI_CHECKVERSION();
+  ImGui::CreateContext();
+  ImGuiIO &io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+  io.WantCaptureKeyboard = true;
+
+  ImGui::StyleColorsDark();
+  // StyleColorsDark's window background is (0.06, 0.06, 0.06, 0.94): a very dark grey, and see-through.  A terminal's is black.
+  ImGui::GetStyle().Colors[ImGuiCol_WindowBg] = ImVec4(0.0f, 0.0f, 0.0f, 1.0f);
+  ImGui::GetStyle().Colors[ImGuiCol_ChildBg] = ImVec4(0.0f, 0.0f, 0.0f, 1.0f);
+
+  ImGui_ImplGlfw_InitForOpenGL(window, true);
+  ImGui_ImplOpenGL3_Init(glsl_version);
+
+  // The default font is the first added (used by the buttons), then the console font.
+  io.Fonts->AddFontFromFileTTF("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", 18.0f);
+  sdSysData.PANEL_CONTROL.FONT_CONSOLE = load_console_font(io, CONSOLE_FONT_SIZE);
+  sdSysData.PANEL_CONTROL.FONT_CONSOLE_BOLD = load_console_variant(io, "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", CONSOLE_FONT_SIZE);
+  sdSysData.PANEL_CONTROL.FONT_CONSOLE_ITALIC = load_console_variant(io, "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Oblique.ttf", CONSOLE_FONT_SIZE);
+  sdSysData.PANEL_CONTROL.FONT_CONSOLE_BOLD_ITALIC = load_console_variant(io, "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-BoldOblique.ttf", CONSOLE_FONT_SIZE);
+
+  // Start the shell.
+  sdSysData.TERMINAL_THREAD.create();
+
+  TERMINAL_SCREEN terminal_screen;
+  if (getenv("IMTERM_COLOR") != nullptr)                 // Start with the cells' own colors (the Color button on the console switches too).
+  {
+    terminal_screen.set_color_mode(true);
+  }
+  bool window_fitted = false;
+  const ImVec4 clear_color = ImVec4(0.0f, 0.0f, 0.0f, 1.0f);
+
+  // For tests: IMTERM_EXIT_AFTER_FRAMES=N closes the window as if the user had, after N frames.
+  const char *exit_after = getenv("IMTERM_EXIT_AFTER_FRAMES");
+  long frames_left = exit_after ? atol(exit_after) : -1;
+
+  while (!glfwWindowShouldClose(window) && !sdSysData.TERMINAL_THREAD.SHELL_EXITED)
+  {
+    if (frames_left >= 0 && frames_left-- == 0)
+    {
+      glfwSetWindowShouldClose(window, GLFW_TRUE);
+      continue;
+    }
+
+    glfwPollEvents();
+
+    sdSysData.PROGRAM_TIME.update_frame_time();
+
+    ImGui_ImplOpenGL3_NewFrame();
+    ImGui_ImplGlfw_NewFrame();
+    ImGui::NewFrame();
+
+    // Fit the window to the default grid, once: DEFAULT_COLS x DEFAULT_ROWS cells of the console font.
+    if (!window_fitted)
+    {
+      ImGui::PushFont(sdSysData.PANEL_CONTROL.FONT_CONSOLE);
+      const float cell_w = ImGui::CalcTextSize(std::string(100, 'M').c_str()).x / 100.0f;
+      const float cell_h = ImGui::GetFontSize();
+      ImGui::PopFont();
+
+      const ImGuiStyle &style = ImGui::GetStyle();
+      glfwSetWindowSize(window,
+                        (int)(cell_w * TERMINAL::DEFAULT_COLS + style.WindowPadding.x * 2.0f + 1.0f),
+                        (int)(cell_h * TERMINAL::DEFAULT_ROWS + style.WindowPadding.y * 2.0f + 1.0f));
+      window_fitted = true;
+    }
+
+    // One window filling the program window, holding the terminal.
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(io.DisplaySize);
+    ImGui::Begin("imterm", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                 ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus);
+    terminal_screen.display(sdSysData);
+    ImGui::End();
+
+    ImGui::Render();
+    int display_w, display_h;
+    glfwGetFramebufferSize(window, &display_w, &display_h);
+    glViewport(0, 0, display_w, display_h);
+    glClearColor(clear_color.x, clear_color.y, clear_color.z, clear_color.w);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    glfwSwapBuffers(window);
+  }
+
+  ImGui_ImplOpenGL3_Shutdown();
+  ImGui_ImplGlfw_Shutdown();
+  ImGui::DestroyContext();
+
+  glfwDestroyWindow(window);
+  glfwTerminate();
+
+  return 0;
+}

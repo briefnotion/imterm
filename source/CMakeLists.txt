@@ -1,0 +1,58 @@
+cmake_minimum_required(VERSION 3.18.0)
+set(CMAKE_CXX_STANDARD 20)
+
+set(OpenGL_GL_PREFERENCE GLVND)
+set(CMAKE_POLICY_DEFAULT_CMP0072 NEW)
+
+set(BUILD_RELEASE ON)
+
+if(BUILD_RELEASE)
+      set(CMAKE_BUILD_TYPE Release)
+else()
+      set(CMAKE_BUILD_TYPE Debug)
+endif()
+
+project(imterm)
+
+find_package(glfw3 REQUIRED)
+find_package(OpenGL REQUIRED)
+
+find_library(PTHREAD_LIBRARIES NAMES pthread)
+find_library(UTIL_LIBRARIES NAMES util)       # forkpty
+
+add_executable(imterm)
+
+# Dear ImGui is a git submodule (../third_party/imgui, pinned).  To build against another copy:  cmake -DIMGUI_DIR=/path/to/imgui ...
+set(IMGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/imgui" CACHE PATH "Dear ImGui (1.92 or newer)")
+if(NOT EXISTS "${IMGUI_DIR}/imgui.h")
+  message(FATAL_ERROR "Dear ImGui not found in ${IMGUI_DIR}.  Run:  git submodule update --init --depth 1")
+endif()
+
+target_include_directories(imterm PRIVATE
+  ${IMGUI_DIR}
+  ${IMGUI_DIR}/backends
+)
+
+target_sources(imterm PRIVATE
+  ${IMGUI_DIR}/imgui.cpp
+  ${IMGUI_DIR}/imgui_draw.cpp
+  ${IMGUI_DIR}/imgui_tables.cpp
+  ${IMGUI_DIR}/imgui_widgets.cpp
+  ${IMGUI_DIR}/backends/imgui_impl_glfw.cpp
+  ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp
+  screen4_helper.cpp
+  terminal.cpp
+  ../engine/src/vtparser.cpp
+  ../engine/src/emulator.cpp
+  ../engine/src/width.cpp
+  widgets_terminal.cpp
+  main.cpp
+)
+
+target_link_libraries(imterm PRIVATE
+  glfw
+  OpenGL::GL
+  ${PTHREAD_LIBRARIES}
+  ${UTIL_LIBRARIES}
+  ${CMAKE_DL_LIBS}
+)

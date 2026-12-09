@@ -1,0 +1,142 @@
+# imterm
+
+**Alpha (0.1.0-alpha).**  It runs and is used daily by its author, but it is early: expect rough edges and missing features (see *Not done yet*).
+
+A terminal emulator drawn with [Dear ImGui](https://github.com/ocornut/imgui).  One window, one terminal, one shell.
+
+- A real terminal: bash (or `$SHELL`) on a pty, a VT/xterm-style parser and screen (from [vtmux](https://github.com/briefnotion/vtmux)),
+  UTF-8, wide characters, 256-color and 24-bit color, the alternate screen, scrollback (mouse wheel, `Shift+PageUp`...), a resizable window.
+- **ReGIS vector graphics** (as the VT340 had): programs such as [vtweather](https://github.com/briefnotion/vtweather) and
+  [vtshow](https://github.com/briefnotion/vtshow) draw maps and scenes with lines, in the window, over the text.
+- **Mono or Color:** one color by default (a deliberate design choice, see *Display*), or the cells' own colors, bold, italic, underline
+  and the rest, switched by the *Color* button on the console (or `IMTERM_COLOR=1`).
+- It started as the console of **rasfled2**, taken out on its own, and is meant to go back into rasfled when it is good.
+  This is **generation 3**: vtmux's parser and screen, inside rasfled's widget structure.
+
+## Quick start
+
+Linux, a C++20 compiler, CMake, GLFW and OpenGL development files:
+
+    sudo apt install g++ cmake libglfw3-dev libgl-dev      # Debian / Ubuntu
+    git clone --recursive https://github.com/briefnotion/imterm.git
+    cd imterm/build
+    ./m                    # build  (./m test: build and run the tests, ./m clean: remove what was built)
+    ./imterm
+    ./install              # optional: copy it to ~/.local/bin  (./install --system, ./install DIR, ./install --remove)
+
+(Cloned without `--recursive`?  `./m` fetches the Dear ImGui submodule itself.)
+
+The console font is DejaVu Sans Mono (bold and oblique too, for Color mode), with Noto Sans Symbols 2 and Noto Sans CJK (half-width
+katakana only) merged in, taken from `/usr/share/fonts/truetype/dejavu`, `.../truetype/noto` and `/usr/share/fonts/opentype/noto`
+(`sudo apt install fonts-dejavu-core fonts-noto-core fonts-noto-cjk`).  Missing fonts are skipped with a warning; at least DejaVu Sans Mono is
+needed for a good result, or ImGui's own font is used.
+
+Environment: `IMTERM_COLOR=1` starts in Color mode.  `IMTERM_PLATFORM=wayland` uses GLFW's Wayland backend (by default imterm asks for X11 /
+XWayland: GLFW 3.4's Wayland backend crashes in `glfwTerminate` when the window closes).  `IMTERM_EXIT_AFTER_FRAMES=N` closes the window
+after N frames (for tests).
+
+Keys: the mouse wheel and `Shift+PageUp`, `Shift+PageDown`, `Shift+Home`, `Shift+End` look back through the scrollback; typing returns to the live screen.
+
+## Layout
+
+| Path | From | Notes |
+|---|---|---|
+| `engine/src/vtparser.*`, `emulator.*`, `width.*`, `pictures.h` | vtmux (6daae1d) | the parser (split-proof state machine, UTF-8) and the screen in memory: scrollback, alternate screen, wide characters, modes, replies.  Plain data: no pty, threads or drawing.  Changes are marked `imterm:` (a listener for ReGIS, see below) |
+| `engine/vtscreen/vtscreen.h` | vtscreen (de41d2e, as pinned by vtmux) | only needed by the emulator for Sixel/ReGIS pictures, which imterm does not use yet.  Can go once nothing includes it |
+| `engine/tests/` | vtmux | vtmux's tests for those files, unchanged: `engine/tests/run_tests.sh` |
+| `source/terminal.cpp`, `.h` | new | `TERMINAL`: the shell on a pty, the reader thread, the lock, the size.  Same public face as rasfled's (`create`, `send_command`, `get_mutex`, `get_line_text`, `SHELL_EXITED`, `PLOT`...) |
+| `source/regis_plot.h`, `regis_draw.h` | rasfled2, unchanged | ReGIS vector shapes, kept in step with the text through the emulator's listener |
+| `source/widgets_terminal.cpp`, `.h` | rasfled2, edited | the ImGui widget: one entry (`display`), layered drawing.  Tabs removed; the grid now follows the window |
+| `source/system.h`, `widgets.h`, `screen4_helper.*` | small stand-ins | what the widget uses, same names as rasfled |
+| `source/main.cpp` | new | GLFW window, fonts, frame loop |
+| `legacy_rasfled/` | rasfled2 (9ca4f62) | the old hand-written terminal engine.  Not built.  Kept for reference |
+| `tests/` | new | headless check: real bash, real widget, real vtweather if built, no window |
+
+## How ReGIS works here
+
+rasfled's ReGIS shapes (`REGIS_PLOT`) are kept.  The emulator is told with `set_regis(true)` and a listener, and then:
+
+- `ESC P p ... ST` goes to the listener, not to vtscreen's pixel decoder (`TERMINAL::regis` -> `PLOT.decode`).
+- Every place the emulator wipes a cell (a letter written over it, erase, insert/delete) calls `TERMINAL::cells_wiped` -> `PLOT.wipe_cells`.
+  This is the same rule rasfled's engine had: a letter written into a cell takes the ReGIS in that cell away, as in xterm.
+- Clearing the whole screen or a reset clears the drawing.
+- DA1 names ReGIS (`CSI ? 1;2;3 c`) and `CSI 14/16/18 t` answer with rasfled's cell size (`plot_cell_size`: a screen of at most 800 x 480).
+
+## Build (by hand)
+
+`build/m` does this: `cmake -S source -B build && cmake --build build -j`.  Dear ImGui is the submodule `third_party/imgui` (pinned);
+to build against another copy: `cmake -S source -B build -DIMGUI_DIR=/path/to/imgui` (1.92 or newer; the code also builds with older ones).
+
+## Tests (no window needed)
+
+    build/m test                  # build, then the next line
+    tests/run.sh                  # imterm: terminal + widget + bash (set VTWEATHER_DIR to a built vtweather to add its map)
+    engine/tests/run_tests.sh     # vtmux's engine tests, with the sanitizers (a few minutes)
+
+## Display: one color by default, the cells' own colors on request
+
+ImGui's text calls draw one color per call, so rows are drawn with the draw list instead (`TERMINAL_SCREEN::draw_rows`): the terminal gives
+each row as cells (`TERMINAL::get_row`: character, colors, attributes), backgrounds are one rectangle per run of cells with the same
+background, letters are one `AddText` call per run of cells with the same style, placed by column (`column * cell width`).  Underline and
+strike are lines, non-block cursors are rectangles.  A wide character ends its run.
+
+**One function decides colors:** `resolve_cell_style` in `source/cell_colors.h` takes a cell and a mode and returns the colors and
+attributes to draw with.  Anything to be done with colors (a theme, a limited palette, tinting) goes there, not in the widget.
+
+- **Mono** (the default, as rasfled's console): one color; a reverse or background cell is the text color with black letters.
+- **Color** (the *Color* button on the console, or `IMTERM_COLOR=1` at start): 16/256/24-bit colors, bold (bright first eight colors and
+  the bold font), dim, italic (the oblique font), underline, strike, blink, reverse.  Bold and italic fonts are DejaVu Sans Mono Bold and
+  Oblique from the same directory as the plain one; if missing, the plain font is used.
+
+Not done: a per-pixel treatment (dithering, palette limits, scanlines) would need the text-to-bitmap approach; `resolve_cell_style` would
+be shared by it.  Not checked in a real window yet, only by the headless tests (which look at the colors of the draw data).
+
+## ReGIS colours and layers
+
+ReGIS shapes keep the colour register they were drawn in (`W(I..)`, number or letter); the colour map (`S(M..)`, HLS, RGB or a letter,
+a VT340's sixteen to start with) is kept when the drawing is cleared and reset on a terminal reset.  Mono draws every line white, Color
+draws the register's colour.  Layers, bottom to top: cell backgrounds, ReGIS lines, letters.  With *Gfx on top* the lines come after
+the letters and the area is first filled black, as a real ReGIS screen is.
+
+## ReGIS and the size of the window
+
+Programs like vtweather and vtshow ask the terminal how big the window and a cell are (`CSI 14 t`, `CSI 16 t`) once, at the start, and lay
+their pictures out in cells of that size from then on.  So imterm keeps a **plane**: the grid and cell size the last asking program was told
+(`TERMINAL::plane`).  ReGIS is drawn on the plane from the top left, one of the program's cells on one text cell.
+
+- **Window made smaller:** the program redraws for the smaller grid, in its old cell size, and the drawing covers exactly the new text grid.
+  (Before the plane, the picture was stretched over the new grid and no longer lined up with the letters.)
+- **Window made bigger:** vtweather finds the surface it was told too small for the new grid, and goes back to letters.  That is its own
+  choice (it never asks again); the way back is to restart it in the bigger window.  A program that asks again after a resize gets the new
+  sizes, the plane changes with them, and its old drawing is cleared so it can draw the new one.
+- Until a program asks, the plane is the grid, so a drawing from a program that never asks fills the text area, as in rasfled.
+
+## Scrollback and resizing
+
+The grid follows the window: as many whole cells as fit.  The shell is told the new size (SIGWINCH), and so are programs that ask (CSI 14/16/18 t).
+
+- **Smaller window:** the top lines scroll into the scrollback (2000 lines), so the cursor line stays where it is.
+- **Bigger window:** the newest lines of the scrollback come back onto the top of the screen and the cursor goes down with them, as in xterm and tmux
+  (`Emulator::set_pull_back_on_grow`, an imterm addition; vtmux's own behaviour, empty rows at the bottom, is the default there).
+  A program on the alternate screen (vim, less) has no scrollback, so nothing comes back for it.
+- **Looking back:** the mouse wheel (3 lines a notch), `Shift+PageUp` / `Shift+PageDown` (a page), `Shift+Home` (the oldest line), `Shift+End` (live).
+  A small note at the top right says how far back you are.  Typing shows the live screen again.  New output while you look back does not move the
+  lines you are reading (`Emulator::scrollback_pushed` counts what scrolled off, so the view moves along with it).
+- **ReGIS** belongs to the live screen: it is hidden while looking back.
+
+Width is cropped, not reflowed (the engine's rule): a line cut by a narrower window does not come back when the window gets wider.
+
+## Not done yet
+
+- No selection or clipboard (the engine collects OSC 52 requests; they are dropped), no mouse reporting to programs, no bracketed paste from the widget.
+- No reflow on width changes.
+- Sixel pictures are off (so vtmux, which draws pictures as Sixel, shows none inside imterm: see vtmux/TODO.md).
+
+## License
+
+imterm is free software under the **GNU General Public License, version 3** (see `LICENSE`), because it contains the vtmux engine (GPL-3).
+Parts and their licenses:
+
+- `source/` (the widget, `regis_*.h`, `screen4_helper.*`): from rasfled2, MIT, Copyright (c) 2023 Brief; the changes here are GPL-3 with the rest.
+- `engine/src`, `engine/tests`: from vtmux, GPL-3 (`engine/LICENSE-vtmux`).  `engine/vtscreen/vtscreen.h`: vtscreen, MIT.
+- `third_party/imgui`: Dear ImGui, MIT, Copyright (c) 2014-2026 Omar Cornut (its own `LICENSE.txt`).

@@ -1,0 +1,636 @@
+// ***************************************************************************************
+//  imterm : terminal.cpp   (generation 3)   See terminal.h.
+// ***************************************************************************************
+
+#include "terminal.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <cmath>
+#include <csignal>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+
+#include <fcntl.h>
+#include <poll.h>
+#include <pty.h>
+#include <sys/ioctl.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+// ---------------------------------------------------------------------------------------
+// Helpers
+
+static void set_cloexec(int Fd)
+{
+  const int flags = fcntl(Fd, F_GETFD);
+  if (flags >= 0)
+  {
+    fcntl(Fd, F_SETFD, flags | FD_CLOEXEC);
+  }
+}
+
+// In the child: close every descriptor above 2.  Whatever the launcher left open is nothing the shell should hold on to.
+static void close_inherited_descriptors()
+{
+#ifdef SYS_close_range
+  if (syscall(SYS_close_range, 3u, ~0u, 0u) == 0)
+  {
+    return;
+  }
+#endif
+  long limit = sysconf(_SC_OPEN_MAX);
+  if (limit < 0 || limit > 65536)
+  {
+    limit = 65536;
+  }
+  for (int fd = 3; fd < limit; fd++)
+  {
+    ::close(fd);
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+
+TERMINAL::TERMINAL() : EMU(DEFAULT_ROWS, DEFAULT_COLS)
+{
+  PLOT.set_grid(DEFAULT_ROWS, DEFAULT_COLS);
+}
+
+TERMINAL::~TERMINAL()
+{
+  STOPPING = true;
+
+  // Wake the reader thread, then hang the shell up.
+  if (WAKE_FD[1] >= 0)
+  {
+    const char wake = 1;
+    if (::write(WAKE_FD[1], &wake, 1) < 0) {}
+  }
+  if (PID > 0)
+  {
+    kill(PID, SIGHUP);
+  }
+
+  if (T.joinable())
+  {
+    T.join();
+  }
+
+  if (PID > 0)
+  {
+    int status = 0;
+    bool gone = false;
+    for (int i = 0; i < 40 && gone == false; i++)       // Up to 200 ms to leave on its own.
+    {
+      const pid_t r = ::waitpid(PID, &status, WNOHANG);
+      gone = (r == PID || (r < 0 && errno != EINTR));
+      if (gone == false)
+      {
+        ::usleep(5000);
+      }
+    }
+    if (gone == false)
+    {
+      kill(PID, SIGKILL);
+      ::waitpid(PID, &status, 0);
+    }
+  }
+
+  if (MASTER_FD >= 0)
+  {
+    ::close(MASTER_FD);
+  }
+  if (WAKE_FD[0] >= 0)
+  {
+    ::close(WAKE_FD[0]);
+  }
+  if (WAKE_FD[1] >= 0)
+  {
+    ::close(WAKE_FD[1]);
+  }
+}
+
+std::mutex& TERMINAL::get_mutex()
+{
+  return BUF_MUTEX;
+}
+
+// ---------------------------------------------------------------------------------------
+// Size
+
+int TERMINAL::rows()
+{
+  return EMU.rows();
+}
+
+int TERMINAL::cols()
+{
+  return EMU.cols();
+}
+
+void TERMINAL::plot_cell_size(int &Cell_W, int &Cell_H)
+{
+  const int term_rows = std::max(1, EMU.rows());
+  const int term_cols = std::max(1, EMU.cols());
+
+  // The real cell, or a guess until the screen has drawn the console once.
+  const double real_w = CELL_REAL_W > 1.0f ? (double)CELL_REAL_W : 10.0;
+  const double real_h = CELL_REAL_H > 1.0f ? (double)CELL_REAL_H : 18.0;
+
+  // A ReGIS screen is 800 x 480 pixels unless a program says otherwise.  Programs are
+  //  told a screen of whole cells, no bigger than that, with the shape of the real cells.
+  const double scale = std::min(1.0, std::min(800.0 / (term_cols * real_w), 480.0 / (term_rows * real_h)));
+  Cell_H = std::max(1, (int)std::floor(real_h * scale));
+  Cell_W = std::max(1, (int)std::lround((double)Cell_H * real_w / real_h));
+  Cell_W = std::min(Cell_W, std::max(1, 800 / term_cols));
+  Cell_H = std::min(Cell_H, std::max(1, 480 / term_rows));
+}
+
+void TERMINAL::tell_size()
+{
+  int cell_w = 0;
+  int cell_h = 0;
+  plot_cell_size(cell_w, cell_h);
+
+  // What programs are told about the cells and the window (CSI 14, 16, 18 t, and DA1 naming ReGIS).
+  EMU.set_graphics(cell_w, cell_h, false);
+
+  // Until a program asks what the window is, the ReGIS plane is the grid.
+  if (PLANE_TOLD == false)
+  {
+    PLANE_COLS = EMU.cols();
+    PLANE_ROWS = EMU.rows();
+    PLANE_CELL_W = cell_w;
+    PLANE_CELL_H = cell_h;
+  }
+  follow_plane();
+
+  TOLD_ROWS = EMU.rows();
+  TOLD_COLS = EMU.cols();
+
+  if (MASTER_FD >= 0)
+  {
+    struct winsize ws;
+    std::memset(&ws, 0, sizeof(ws));
+    ws.ws_row = (unsigned short)EMU.rows();
+    ws.ws_col = (unsigned short)EMU.cols();
+    ws.ws_xpixel = (unsigned short)std::min(65535, EMU.cols() * cell_w);
+    ws.ws_ypixel = (unsigned short)std::min(65535, EMU.rows() * cell_h);
+    ioctl(MASTER_FD, TIOCSWINSZ, &ws);      // The shell gets SIGWINCH.
+  }
+}
+
+void TERMINAL::follow_plane()
+{
+  // The ReGIS shapes are kept by the cell of the plane they pass through (to take them away when a letter lands on the cell).
+  PLOT.set_grid(PLANE_ROWS, PLANE_COLS);
+}
+
+void TERMINAL::plane(int &Cols, int &Rows, int &Cell_W, int &Cell_H)
+{
+  Cols = PLANE_COLS;
+  Rows = PLANE_ROWS;
+  Cell_W = PLANE_CELL_W;
+  Cell_H = PLANE_CELL_H;
+}
+
+void TERMINAL::resize(int Rows, int Cols)
+{
+  Rows = std::max(2, std::min(Rows, 500));
+  Cols = std::max(10, std::min(Cols, 1000));
+
+  std::lock_guard<std::mutex> lock(BUF_MUTEX);
+
+  if (Rows != EMU.rows() || Cols != EMU.cols())
+  {
+    EMU.resize(Rows, Cols);
+    tell_size();
+    VIEW_OFFSET = std::min(VIEW_OFFSET.load(), (int)EMU.scrollback_size());
+  }
+}
+
+void TERMINAL::set_cell_real_size(float Width, float Height)
+{
+  std::lock_guard<std::mutex> lock(BUF_MUTEX);
+
+  if (Width != CELL_REAL_W || Height != CELL_REAL_H)
+  {
+    CELL_REAL_W = Width;
+    CELL_REAL_H = Height;
+    tell_size();
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// The shell
+
+void TERMINAL::start_shell()
+{
+  int cell_w = 0;
+  int cell_h = 0;
+  plot_cell_size(cell_w, cell_h);
+
+  struct winsize ws;
+  std::memset(&ws, 0, sizeof(ws));
+  ws.ws_row = (unsigned short)EMU.rows();
+  ws.ws_col = (unsigned short)EMU.cols();
+  ws.ws_xpixel = (unsigned short)(EMU.cols() * cell_w);
+  ws.ws_ypixel = (unsigned short)(EMU.rows() * cell_h);
+
+  if (pipe(WAKE_FD) != 0)
+  {
+    std::cerr << "imterm: pipe failed: " << std::strerror(errno) << std::endl;
+    SHELL_EXITED = true;
+    return;
+  }
+  set_cloexec(WAKE_FD[0]);
+  set_cloexec(WAKE_FD[1]);
+
+  PID = forkpty(&MASTER_FD, nullptr, nullptr, &ws);
+
+  if (PID < 0)
+  {
+    std::cerr << "imterm: forkpty failed: " << std::strerror(errno) << std::endl;
+    SHELL_EXITED = true;
+    return;
+  }
+
+  if (PID == 0)
+  {
+    // The shell: a clean environment for a program on a terminal, then the program.
+    close_inherited_descriptors();
+    signal(SIGPIPE, SIG_DFL);
+    sigset_t none;
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, nullptr);
+
+    setenv("TERM", "xterm-256color", 1);
+    setenv("COLORTERM", "truecolor", 1);
+    setenv("IMTERM", "1", 1);
+    unsetenv("LINES");
+    unsetenv("COLUMNS");
+
+    const char *shell = std::getenv("SHELL");
+    if (shell == nullptr || *shell == '\0')
+    {
+      shell = "/bin/bash";
+    }
+    execlp(shell, shell, (char*)nullptr);
+
+    const char *message = "imterm: could not run the shell\r\n";
+    if (::write(STDERR_FILENO, message, std::strlen(message)) < 0) {}
+    _exit(127);
+  }
+
+  set_cloexec(MASTER_FD);
+}
+
+void TERMINAL::create()
+{
+  {
+    std::lock_guard<std::mutex> lock(BUF_MUTEX);
+    EMU.set_listener(this);
+    EMU.set_regis(true);
+    EMU.set_pull_back_on_grow(true);      // A taller window brings the scrollback back onto the screen.
+    tell_size();
+  }
+
+  start_shell();
+
+  if (PID > 0)
+  {
+    T = std::thread([this] { reader_thread(); });
+  }
+}
+
+void TERMINAL::write_all(const char *Data, size_t Size)
+{
+  if (MASTER_FD < 0)
+  {
+    return;
+  }
+
+  while (Size > 0)
+  {
+    const ssize_t n = ::write(MASTER_FD, Data, Size);
+    if (n < 0)
+    {
+      if (errno == EINTR)
+      {
+        continue;
+      }
+      if (errno == EAGAIN)
+      {
+        pollfd p {MASTER_FD, POLLOUT, 0};
+        ::poll(&p, 1, 50);
+        continue;
+      }
+      return;
+    }
+    Data += n;
+    Size -= (size_t)n;
+  }
+}
+
+void TERMINAL::send_command(const std::string& Characters)
+{
+  VIEW_OFFSET = 0;                      // Typing shows you the live screen.
+  write_all(Characters.data(), Characters.size());
+}
+
+void TERMINAL::reader_thread()
+{
+  char buf[65536];
+
+  for (;;)
+  {
+    pollfd fds[2] = {{MASTER_FD, POLLIN, 0}, {WAKE_FD[0], POLLIN, 0}};
+    const int n = ::poll(fds, 2, -1);
+
+    if (n < 0)
+    {
+      if (errno == EINTR)
+      {
+        continue;
+      }
+      break;
+    }
+
+    if (fds[1].revents & POLLIN)
+    {
+      break;                                  // Told to stop.
+    }
+
+    if (fds[0].revents & (POLLIN | POLLHUP | POLLERR))
+    {
+      const ssize_t got = ::read(MASTER_FD, buf, sizeof buf);
+
+      if (got < 0 && (errno == EINTR || errno == EAGAIN))
+      {
+        continue;
+      }
+      if (got <= 0)
+      {
+        break;                                // EOF or EIO: the shell closed its terminal (it ended).
+      }
+
+      std::string reply;
+      {
+        std::lock_guard<std::mutex> lock(BUF_MUTEX);
+        EMU.feed(buf, (size_t)got);
+        reply = EMU.take_reply();
+
+        if (EMU.rows() != TOLD_ROWS || EMU.cols() != TOLD_COLS)
+        {
+          tell_size();                        // (A program switched to 80 or 132 columns.)
+        }
+
+        EMU.take_clipboard();                 // OSC 52 is not used yet.  (They are kept few, but empty them.)
+
+        // A view looking back stays on the same lines while new ones scroll off the top.
+        const uint64_t pushed = EMU.scrollback_pushed();
+        const int offset = VIEW_OFFSET.load();
+        if (offset > 0)
+        {
+          const int moved = (int)std::min<uint64_t>(pushed - LAST_PUSHED, (uint64_t)INT32_MAX / 2);
+          VIEW_OFFSET = std::min(offset + moved, (int)EMU.scrollback_size());
+          if (EMU.alt_screen())
+          {
+            VIEW_OFFSET = 0;
+          }
+        }
+        LAST_PUSHED = pushed;
+      }
+
+      if (reply.empty() == false)
+      {
+        write_all(reply.data(), reply.size());
+      }
+    }
+  }
+
+  if (STOPPING == false)
+  {
+    // It ended by itself: collect how, then let the program know.
+    int status = 0;
+    for (int i = 0; i < 200; i++)             // (It may take a moment to be a zombie.)
+    {
+      const pid_t r = ::waitpid(PID, &status, WNOHANG);
+      if (r == PID || (r < 0 && errno != EINTR))
+      {
+        PID = -1;
+        break;
+      }
+      ::usleep(5000);
+    }
+    SHELL_EXITED = true;
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// ReGIS, kept in step with the text (called from inside EMU.feed, BUF_MUTEX held)
+
+void TERMINAL::regis(int Mode, std::string_view Data)
+{
+  PLOT.decode(Data, std::min(1000, Mode));
+}
+
+void TERMINAL::cells_wiped(int Row, int From, int To)
+{
+  // (As on a ReGIS terminal, a letter takes the picture in its cell away.)
+  PLOT.wipe_cells(Row, From, To);
+}
+
+void TERMINAL::screen_cleared()
+{
+  PLOT.clear();                               // The whole screen: the ReGIS drawing goes too.
+}
+
+void TERMINAL::screen_reset()
+{
+  PLOT.reset();
+  PLANE_TOLD = false;                         // Whatever asked before is forgotten: the plane follows the grid again.
+  PLANE_COLS = EMU.cols();
+  PLANE_ROWS = EMU.rows();
+  int cell_w = 0;
+  int cell_h = 0;
+  plot_cell_size(cell_w, cell_h);
+  PLANE_CELL_W = cell_w;
+  PLANE_CELL_H = cell_h;
+  follow_plane();
+}
+
+void TERMINAL::window_reported(int Cols, int Rows, int Cell_W, int Cell_H)
+{
+  // A program was just told how big the window and a cell are.  From now on its drawing is in those units.
+  const bool changed = (Cols != PLANE_COLS || Rows != PLANE_ROWS || Cell_W != PLANE_CELL_W || Cell_H != PLANE_CELL_H);
+
+  PLANE_TOLD = true;
+
+  if (changed)
+  {
+    // A new size for the drawing: what was drawn in the old one means something else now, and the program is about to draw again.
+    PLANE_COLS = Cols;
+    PLANE_ROWS = Rows;
+    PLANE_CELL_W = Cell_W;
+    PLANE_CELL_H = Cell_H;
+    PLOT.clear();
+    follow_plane();
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// The scrollback view
+
+int TERMINAL::scrollback_lines()
+{
+  return EMU.alt_screen() ? 0 : (int)EMU.scrollback_size();
+}
+
+void TERMINAL::scroll_view(int Lines)
+{
+  std::lock_guard<std::mutex> lock(BUF_MUTEX);
+
+  const int limit = scrollback_lines();
+  const long target = (long)VIEW_OFFSET.load() + (long)Lines;
+  VIEW_OFFSET = (int)std::max(0L, std::min(target, (long)limit));
+}
+
+void TERMINAL::scroll_view_to_top()
+{
+  std::lock_guard<std::mutex> lock(BUF_MUTEX);
+
+  VIEW_OFFSET = scrollback_lines();
+}
+
+void TERMINAL::scroll_view_to_live()
+{
+  VIEW_OFFSET = 0;
+}
+
+// ---------------------------------------------------------------------------------------
+// What the widget reads
+
+bool TERMINAL::application_cursor_keys()
+{
+  return EMU.application_cursor_keys();
+}
+
+bool TERMINAL::cursor_visible()
+{
+  return EMU.cursor().visible;
+}
+
+int TERMINAL::cursor_row()
+{
+  return EMU.cursor().row;
+}
+
+int TERMINAL::cursor_col()
+{
+  return EMU.cursor().col;
+}
+
+void TERMINAL::get_row(int Row, bool Cursor_On, std::vector<TERMINAL_CELL> &Cells)
+{
+  Cells.clear();
+
+  if (Row < 0 || Row >= EMU.rows())
+  {
+    return;
+  }
+
+  const int term_cols = EMU.cols();
+  Cells.resize((size_t)term_cols);
+
+  const vtmux::Cursor cursor = EMU.cursor();
+  const bool whole_screen_reversed = EMU.reverse_video();     // DECSCNM
+
+  // The row of the screen this row of the view shows: looking back, the top rows are lines of the scrollback (a negative number:
+  //  -1 is the newest line of it).  The scrollback lines keep the width they had.
+  const int offset = EMU.alt_screen() ? 0 : std::min(VIEW_OFFSET.load(), (int)EMU.scrollback_size());
+  const int source_row = Row - offset;
+  const std::vector<vtmux::Cell> *history_line = nullptr;
+  if (source_row < 0)
+  {
+    history_line = &EMU.scrollback_line(EMU.scrollback_size() - (size_t)(-source_row));
+  }
+  static const vtmux::Cell blank_cell;
+
+  // DECSCUSR: 0, 1, 2 block; 3, 4 underline; 5, 6 bar.
+  const int shape = cursor.shape;
+
+  for (int col = 0; col < term_cols; col++)
+  {
+    const vtmux::Cell &cell = (history_line == nullptr) ? EMU.cell(source_row, col)
+                                                        : ((size_t)col < history_line->size() ? (*history_line)[(size_t)col] : blank_cell);
+    TERMINAL_CELL &out = Cells[(size_t)col];
+
+    out.CH = cell.ch;
+    if ((cell.attrs & vtmux::ATTR_HIDDEN) || cell.ch < 0x20)
+    {
+      out.CH = U' ';
+    }
+    out.FG = cell.fg;
+    out.BG = cell.bg;
+    out.ATTRS = cell.attrs;
+
+    out.REVERSE = (cell.attrs & vtmux::ATTR_REVERSE) != 0;
+    if (whole_screen_reversed)
+    {
+      out.REVERSE = !out.REVERSE;
+    }
+
+    out.CURSOR = 0;
+    if (offset == 0 && cursor.visible && Cursor_On && cursor.row == Row && cursor.col == col)
+    {
+      if (shape >= 3 && shape <= 4)
+      {
+        out.CURSOR = 2;
+      }
+      else if (shape >= 5 && shape <= 6)
+      {
+        out.CURSOR = 3;
+      }
+      else
+      {
+        out.REVERSE = !out.REVERSE;               // A block: the cell is shown in reverse.
+      }
+    }
+  }
+}
+
+void TERMINAL::get_line_text(int Row, bool Cursor_On, std::string &Line, std::string &Line_Reverse, std::string &Line_Reverse_Map)
+{
+  // The three one-color layers of rasfled's console, made from the cells.  (The widget draws from get_row now; this is kept for the tests
+  //  and for anything that wants the screen as text.)
+  Line.clear();
+  Line_Reverse.clear();
+  Line_Reverse_Map.clear();
+
+  std::vector<TERMINAL_CELL> cells;
+  get_row(Row, Cursor_On, cells);
+
+  for (const TERMINAL_CELL &cell : cells)
+  {
+    // One character per column: the second column of a wide character is a space.
+    const char32_t code_point = (cell.ATTRS & vtmux::ATTR_WIDE_TAIL) ? U' ' : cell.CH;
+
+    if (cell.REVERSE || cell.BG.kind != vtmux::Color::Default)
+    {
+      terminal_append_utf8(Line_Reverse, code_point);
+      Line += ' ';
+      Line_Reverse_Map += "\xE2\x96\x88";     // U+2588 full block
+    }
+    else
+    {
+      terminal_append_utf8(Line, code_point);
+      Line_Reverse += ' ';
+      Line_Reverse_Map += ' ';
+    }
+  }
+}

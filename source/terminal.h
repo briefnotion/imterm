@@ -1,0 +1,183 @@
+// ***************************************************************************************
+//  imterm : terminal.h   (generation 3)
+//
+//  TERMINAL is one terminal: a shell on a pseudo-terminal, and the screen its output makes.
+//  It keeps the public face of rasfled2's TERMINAL (create, send_command, get_mutex, get_line_text,
+//  SHELL_EXITED, CELL_REAL_W/H, plot_cell_size, PLOT) so that the widget, and rasfled itself, can use it
+//  the same way.  Inside, the old hand-written parser and screen are gone: the parser and the screen
+//  are vtmux's (engine/src, in namespace vtmux), and this class only
+//    - runs the shell and the reader thread,
+//    - draws nothing (the widget reads the cells under BUF_MUTEX),
+//    - keeps rasfled's ReGIS vector shapes (PLOT) in step with the text, through the emulator's listener.
+// ***************************************************************************************
+
+#ifndef TERMINAL_H
+#define TERMINAL_H
+
+#include <atomic>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+#include <sys/types.h>
+
+#include "../engine/src/emulator.h"
+#include "regis_plot.h"
+
+using namespace std;
+
+// One cell of the screen as the widget draws it.  (The colors are the engine's: default, palette or RGB; cell_colors.h turns them into
+//  what is shown.)
+struct TERMINAL_CELL
+{
+  char32_t CH = U' ';
+  vtmux::Color FG;
+  vtmux::Color BG;
+  uint16_t ATTRS = 0;                 // vtmux::ATTR_*  (bold, dim, italic, underline, blink, strike, wide, wide tail ...)
+  bool REVERSE = false;               // The cell is shown in reverse: its own reverse, the whole screen reversed, or the block cursor on it.
+  int CURSOR = 0;                     // A cursor that is not a block, on this cell: 2 underline, 3 bar.
+};
+
+// Append a code point as UTF-8.  (Anything that is not a code point is skipped.)
+inline void terminal_append_utf8(std::string &Out, char32_t Code_Point)
+{
+  if (Code_Point <= 0x7F)
+  {
+    Out += (char)Code_Point;
+  }
+  else if (Code_Point <= 0x7FF)
+  {
+    Out += (char)(0xC0 | (Code_Point >> 6));
+    Out += (char)(0x80 | (Code_Point & 0x3F));
+  }
+  else if (Code_Point <= 0xFFFF)
+  {
+    Out += (char)(0xE0 | (Code_Point >> 12));
+    Out += (char)(0x80 | ((Code_Point >> 6) & 0x3F));
+    Out += (char)(0x80 | (Code_Point & 0x3F));
+  }
+  else if (Code_Point <= 0x10FFFF)
+  {
+    Out += (char)(0xF0 | (Code_Point >> 18));
+    Out += (char)(0x80 | ((Code_Point >> 12) & 0x3F));
+    Out += (char)(0x80 | ((Code_Point >> 6) & 0x3F));
+    Out += (char)(0x80 | (Code_Point & 0x3F));
+  }
+}
+
+class TERMINAL : private vtmux::EmulatorListener
+{
+  private:
+
+  pid_t PID = -1;
+  int MASTER_FD = -1;
+  int WAKE_FD[2] = {-1, -1};          // The reader thread waits on this too, so it can be told to stop.
+  std::thread T;
+  std::atomic<bool> STOPPING {false};
+
+  vtmux::Emulator EMU;                // The screen.  Protected by BUF_MUTEX.
+
+  // The scrollback view: how many lines back from the live screen the widget is showing (0: the live screen).  Atomic so that typing
+  //  (which snaps back to the live screen) needs no lock.  The reader thread keeps it on the same lines while the program prints.
+  std::atomic<int> VIEW_OFFSET {0};
+  uint64_t LAST_PUSHED = 0;           // EMU.scrollback_pushed() when the reader thread last looked.
+
+  // The ReGIS "plane": the grid and the cell size a program was told about.  A program that asks once (vtweather, vtshow) and then
+  //  lays its pictures out by what it was told goes on drawing in those units after the window changes size.  So the plane is the
+  //  size the program believes in, drawn at the top left, one of its cells on one text cell; a window that is smaller shows part
+  //  of it, and one that is bigger leaves the rest to the text.  Until some program asks, the plane is the grid (a drawing then
+  //  fills the text area, as in rasfled).
+  bool PLANE_TOLD = false;
+  int PLANE_COLS = 0;
+  int PLANE_ROWS = 0;
+  int PLANE_CELL_W = 0;
+  int PLANE_CELL_H = 0;
+  void follow_plane();                // Call with BUF_MUTEX held.
+
+  int TOLD_ROWS = 0;                  // What the shell was last told its size is.
+  int TOLD_COLS = 0;
+
+  void start_shell();
+  void reader_thread();
+  void tell_size();                   // TIOCSWINSZ and the ReGIS grid.  Call with BUF_MUTEX held.
+  void write_all(const char *Data, size_t Size);
+
+  // vtmux::EmulatorListener: what the ReGIS drawing needs to hear.  Called inside feed(), with BUF_MUTEX held.
+  void regis(int Mode, std::string_view Data) override;
+  void cells_wiped(int Row, int From, int To) override;
+  void screen_cleared() override;
+  void screen_reset() override;
+  void window_reported(int Cols, int Rows, int Cell_W, int Cell_H) override;
+
+  public:
+
+  // The size a new terminal starts with, and the smallest one a window may make.
+  static constexpr int DEFAULT_ROWS = 26;
+  static constexpr int DEFAULT_COLS = 87;
+
+  std::mutex BUF_MUTEX;               // Protects the screen and PLOT while the reader thread and the widget both use them.
+
+  REGIS_PLOT PLOT;                    // The ReGIS shapes drawn so far.  Protected by BUF_MUTEX.
+
+  std::atomic<bool> SHELL_EXITED {false};
+
+  // The size of one text cell on the screen in pixels.  The widget sets it each time it draws
+  //  (under BUF_MUTEX).  0 until it has.
+  float CELL_REAL_W = 0.0f;
+  float CELL_REAL_H = 0.0f;
+
+  TERMINAL();
+  ~TERMINAL();
+
+  TERMINAL(const TERMINAL&) = delete;
+  TERMINAL& operator=(const TERMINAL&) = delete;
+
+  void create();                                      // Start the shell and the reader thread.
+  void send_command(const std::string& Characters);   // Keys typed, to the shell.
+  std::mutex& get_mutex();
+
+  // The size of the grid.  Call with BUF_MUTEX held, or from the widget between frames.
+  int rows();
+  int cols();
+
+  // The widget's window changed: make the grid this size.  Takes BUF_MUTEX itself.
+  void resize(int Rows, int Cols);
+
+  // The size of one cell of the ReGIS screen programs are told about (see rasfled2: cols x rows of them make a screen of no more
+  //  than 800 x 480 pixels, in the shape of the real cells).  Call with BUF_MUTEX held.
+  void plot_cell_size(int &Cell_W, int &Cell_H);
+
+  // The widget has measured the cells: programs are told the cell and window sizes from now on.  Takes BUF_MUTEX itself.
+  void set_cell_real_size(float Width, float Height);
+
+  // The plane ReGIS is drawn on.  Call with BUF_MUTEX held.
+  void plane(int &Cols, int &Rows, int &Cell_W, int &Cell_H);
+
+  // --- The scrollback view ---
+
+  // Move the view back (positive) or forward (negative) by that many lines, within the scrollback.  The alternate screen (vim, less)
+  //  has no scrollback to look at.  Takes BUF_MUTEX itself.
+  void scroll_view(int Lines);
+  void scroll_view_to_top();          // The oldest line.
+  void scroll_view_to_live();         // Back to the live screen.  (send_command does this too: typing shows you the screen.)
+  int view_offset() const { return VIEW_OFFSET.load(); }
+  int scrollback_lines();             // How many lines there are to look back at.  Call with BUF_MUTEX held.
+
+  // --- What the widget reads (call with BUF_MUTEX held) ---
+
+  bool application_cursor_keys();
+  bool cursor_visible();
+  int cursor_row();
+  int cursor_col();
+
+  // One row of the view (the live screen, or the scrollback while looking back) as cells: every cell with its colors and attributes.
+  //  Cursor_On is the blink phase of the cursor.  Call with BUF_MUTEX held.
+  void get_row(int Row, bool Cursor_On, std::vector<TERMINAL_CELL> &Cells);
+
+  // One row of the screen as three strings of one UTF-8 character per column, the layers the widget draws:
+  //  Line: the text; Line_Reverse: the text of the cells shown in reverse (black, over the map); Line_Reverse_Map: a block
+  //  where the cell is reverse or has a background, so the text over it can be read.
+  void get_line_text(int Row, bool Cursor_On, std::string &Line, std::string &Line_Reverse, std::string &Line_Reverse_Map);
+};
+
+#endif

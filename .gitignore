@@ -1,0 +1,5 @@
+build/*
+!build/m
+!build/install
+.vscode/
+*.o
