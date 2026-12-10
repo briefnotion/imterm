@@ -21,13 +21,14 @@ Linux, a C++20 compiler, CMake, GLFW and OpenGL development files:
     cd imterm/build
     ./m                    # build  (./m test: build and run the tests, ./m clean: remove what was built)
     ./imterm
-    ./install              # optional: copy it to ~/.local/bin  (./install --system, ./install DIR, ./install --remove)
+    ./install              # optional: copy it to ~/.local/bin  (./install --system, ./install DIR, ./install --remove); also installs missing fonts
 
 (Cloned without `--recursive`?  `./m` fetches the Dear ImGui submodule itself.)
 
 The console font is DejaVu Sans Mono (bold and oblique too), with Noto Sans Symbols 2 and Noto Sans CJK (half-width
 katakana only) merged in, taken from `/usr/share/fonts/truetype/dejavu`, `.../truetype/noto` and `/usr/share/fonts/opentype/noto`
-(`sudo apt install fonts-dejavu-core fonts-noto-core fonts-noto-cjk`).  Missing fonts are skipped with a warning; at least DejaVu Sans Mono is
+(`./install` in `build/` installs any that are missing; `./install --fonts` does only that, `--no-fonts` leaves them out).  Missing
+fonts are skipped; at least DejaVu Sans Mono is
 needed for a good result, or ImGui's own font is used.
 
 Environment: `IMTERM_CORPO=red` (or another color) starts in corpo mode.  `IMTERM_PLATFORM=wayland` uses GLFW's Wayland backend (by default imterm asks for X11 /

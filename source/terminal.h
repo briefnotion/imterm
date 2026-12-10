@@ -70,7 +70,7 @@ class TERMINAL : private vtmux::EmulatorListener
 {
   private:
 
-  pid_t PID = -1;
+  std::atomic<pid_t> PID {-1};        // The shell.  -1: none, or it has been collected.  (Written by the reader thread too.)
   std::mutex ON_OUTPUT_MUTEX;
   std::function<void()> ON_OUTPUT;
   void tell_output();
@@ -78,6 +78,7 @@ class TERMINAL : private vtmux::EmulatorListener
   int WAKE_FD[2] = {-1, -1};          // The reader thread waits on this too, so it can be told to stop.
   std::thread T;
   std::atomic<bool> STOPPING {false};
+  std::atomic<int> SCREEN_WANTED {0};  // How many are waiting in lock_screen().  The reader thread lets them go first.
 
   vtmux::Emulator EMU;                // The screen.  Protected by BUF_MUTEX.
 
@@ -143,6 +144,11 @@ class TERMINAL : private vtmux::EmulatorListener
   void set_on_output(std::function<void()> Callback);
   void send_command(const std::string& Characters);   // Keys typed, to the shell.
   std::mutex& get_mutex();
+
+  // BUF_MUTEX, for anyone but the reader thread (the thread that draws).  Use this, not the mutex itself: a std::mutex does not take
+  //  turns, so the reader thread, feeding a flood of output, would take it back as soon as it let it go, and a frame could wait
+  //  hundreds of milliseconds.  This tells the reader to wait.
+  std::unique_lock<std::mutex> lock_screen();
 
   // The size of the grid.  Call with BUF_MUTEX held, or from the widget between frames.
   int rows();

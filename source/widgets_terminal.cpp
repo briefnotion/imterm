@@ -249,7 +249,7 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
         ImGuiIO &scroll_io = ImGui::GetIO();
         int page = 0;
         {
-          std::lock_guard<std::mutex> lock(Term.BUF_MUTEX);
+          const std::unique_lock<std::mutex> lock = Term.lock_screen();
           page = std::max(1, Term.rows() - 1);
         }
 
@@ -282,7 +282,7 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
       // Determine the current cursor key mode to send the correct sequence
       bool app_cursor_mode = false;
       {
-        std::lock_guard<std::mutex> lock(Term.BUF_MUTEX);
+        const std::unique_lock<std::mutex> lock = Term.lock_screen();
         app_cursor_mode = Term.application_cursor_keys();
       }
 
@@ -324,7 +324,7 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
         command_to_send = std::string("\x7F");
       }
       // Delete (sends Ctrl+D/EOF, which is common behavior)
-      else if (ImGui::IsKeyPressed(ImGuiKey_Delete, true))
+      else if (ImGui::IsKeyPressed(ImGuiKey_Delete, false))
       {
         // Send Ctrl+D (EOF/Delete)
         command_to_send = std::string("\x04");
@@ -443,10 +443,6 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
       ImGuiIO& io = ImGui::GetIO();
       if (io.InputQueueCharacters.size() > 0)
       {
-        // Lock the terminal's mutex before sending characters to ensure thread safety
-        // if the terminal state relies on input order.
-        std::lock_guard<std::mutex> lock(Term.get_mutex()); 
-
         for (ImWchar c : io.InputQueueCharacters)
         {
           // Send the exact character that ImGui resolved from the keyboard state, as UTF-8.  (It was cut to one byte before, which
@@ -498,17 +494,18 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
     // Draw Terminal Screen
     {
       // Use the public access method from the class (or BUF_MUTEX if you made it public)
-      std::lock_guard<std::mutex> lock(Term.BUF_MUTEX);
+      const std::unique_lock<std::mutex> lock = Term.lock_screen();
 
       {
         ImVec2 start_position = ImVec2(0.0f,0.0f);
-#if IMGUI_VERSION_NUM >= 19200
-        float font_height = ImGui::GetFontSize();       // (imterm: ImFont::FontSize is gone from ImGui 1.92 on.)
-#else
-        float font_height = ImGui::GetFont()->FontSize;
-#endif
-
         ImGui::PushFont(sdSysData.PANEL_CONTROL.FONT_CONSOLE);
+
+        // The height of a row is the console font's.
+#if IMGUI_VERSION_NUM >= 19200
+        const float font_height = ImGui::GetFontSize();  // (imterm: ImFont::FontSize is gone from ImGui 1.92 on.)
+#else
+        const float font_height = ImGui::GetFont()->FontSize;
+#endif
 
         // Where the text starts on the screen, and how wide one character is.  The ReGIS
         //  drawing covers this area.

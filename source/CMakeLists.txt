@@ -59,3 +59,9 @@ target_link_libraries(imterm PRIVATE
 
 # A load generator to run inside the terminal (./imterm_stress --help).  It stands on its own: nothing of imterm's, no libraries.
 add_executable(imterm_stress ../tools/imterm_stress.cpp)
+
+# Warnings are errors, with the flags rasfled2 uses for GCC (this code is to move there).  Clang gets the same set, not rasfled2's
+#  -Weverything, which would stop the build on style alone.
+set(IMTERM_WARNINGS -Wall -Wextra -Werror -Wno-volatile)
+target_compile_options(imterm PRIVATE ${IMTERM_WARNINGS})
+target_compile_options(imterm_stress PRIVATE ${IMTERM_WARNINGS})

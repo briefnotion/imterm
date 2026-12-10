@@ -4,17 +4,25 @@
 #   ./install --system   the same, but into /usr/local/bin for everyone (asks for sudo)
 #   ./install DIR        the same, into DIR
 #   ./install --remove   take it away again (from the same place the options above would choose)
+#   ./install --no-fonts do not install the fonts
+#   ./install --fonts    only install the fonts
+# The fonts (symbols and half-width katakana; also used by rasfled's console) are installed with apt when they are missing, which asks
+# for sudo.  Without them imterm still runs.
 set -e
 cd "$(dirname "$0")"
 
 mode=user
 dir=
 remove=no
+fonts=yes
+fonts_only=no
 for arg in "$@"; do
     case "$arg" in
         --system) mode=system ;;
         --remove|--uninstall) remove=yes ;;
-        -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --no-fonts) fonts=no ;;
+        --fonts) fonts_only=yes ;;
+        -h|--help) sed -n '2,10p' "./$(basename "$0")" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) echo "install: unknown option $arg (see ./install --help)" >&2; exit 2 ;;
         *) dir="$arg" ;;
     esac
@@ -37,6 +45,28 @@ if [ "$remove" = yes ]; then
     if [ -e "$dir/imterm" ]; then as_needed rm -f "$dir/imterm"; echo "removed $dir/imterm"; else echo "nothing to remove: $dir/imterm does not exist"; fi
     exit 0
 fi
+
+# The fonts: each package is asked for only if its file is not there.  A failure is reported and does not stop the install.
+install_fonts() {
+    need=
+    [ -f /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf ] || need="$need fonts-dejavu-core"
+    [ -f /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Oblique.ttf ] || need="$need fonts-dejavu-extra"
+    [ -f /usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf ] || need="$need fonts-noto-core"
+    [ -f /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc ] || need="$need fonts-noto-cjk"
+    if [ -z "$need" ]; then echo "fonts: all installed"; return 0; fi
+    echo "fonts: installing$need"
+    sudo_cmd=
+    [ "$(id -u)" = 0 ] || sudo_cmd=sudo
+    if command -v apt-get >/dev/null 2>&1 && { [ -z "$sudo_cmd" ] || command -v sudo >/dev/null 2>&1; } &&
+       $sudo_cmd apt-get install -y $need; then
+        return 0
+    fi
+    echo "install: the fonts were not installed.  By hand:  sudo apt update && sudo apt install$need" >&2
+    return 1
+}
+
+if [ "$fonts_only" = yes ]; then install_fonts; exit; fi
+if [ "$fonts" = yes ]; then install_fonts || true; fi
 
 # build it
 ./m

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <csignal>
 #include <cstdint>
@@ -70,9 +71,12 @@ TERMINAL::~TERMINAL()
     const char wake = 1;
     if (::write(WAKE_FD[1], &wake, 1) < 0) {}
   }
-  if (PID > 0)
+  // (One read for the test and the use: the reader thread sets PID to -1 when it collects the shell, and kill(-1) would signal every
+  //  process the user owns.)
+  const pid_t hang_up = PID.load();
+  if (hang_up > 0)
   {
-    kill(PID, SIGHUP);
+    kill(hang_up, SIGHUP);
   }
 
   if (T.joinable())
@@ -80,14 +84,15 @@ TERMINAL::~TERMINAL()
     T.join();
   }
 
-  if (PID > 0)
+  const pid_t child = PID.load();             // (The reader thread has ended: nothing changes it now.)
+  if (child > 0)
   {
     int status = 0;
     bool gone = false;
     for (int i = 0; i < 40 && gone == false; i++)       // Up to 200 ms to leave on its own.
     {
-      const pid_t r = ::waitpid(PID, &status, WNOHANG);
-      gone = (r == PID || (r < 0 && errno != EINTR));
+      const pid_t r = ::waitpid(child, &status, WNOHANG);
+      gone = (r == child || (r < 0 && errno != EINTR));
       if (gone == false)
       {
         ::usleep(5000);
@@ -95,8 +100,8 @@ TERMINAL::~TERMINAL()
     }
     if (gone == false)
     {
-      kill(PID, SIGKILL);
-      ::waitpid(PID, &status, 0);
+      kill(child, SIGKILL);
+      ::waitpid(child, &status, 0);
     }
   }
 
@@ -117,6 +122,14 @@ TERMINAL::~TERMINAL()
 std::mutex& TERMINAL::get_mutex()
 {
   return BUF_MUTEX;
+}
+
+std::unique_lock<std::mutex> TERMINAL::lock_screen()
+{
+  SCREEN_WANTED++;
+  std::unique_lock<std::mutex> lock(BUF_MUTEX);
+  SCREEN_WANTED--;
+  return lock;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -203,7 +216,7 @@ void TERMINAL::resize(int Rows, int Cols)
   Rows = std::max(2, std::min(Rows, 500));
   Cols = std::max(10, std::min(Cols, 1000));
 
-  std::lock_guard<std::mutex> lock(BUF_MUTEX);
+  const std::unique_lock<std::mutex> lock = lock_screen();
 
   if (Rows != EMU.rows() || Cols != EMU.cols())
   {
@@ -215,7 +228,7 @@ void TERMINAL::resize(int Rows, int Cols)
 
 void TERMINAL::set_cell_real_size(float Width, float Height)
 {
-  std::lock_guard<std::mutex> lock(BUF_MUTEX);
+  const std::unique_lock<std::mutex> lock = lock_screen();
 
   if (Width != CELL_REAL_W || Height != CELL_REAL_H)
   {
@@ -250,36 +263,62 @@ void TERMINAL::start_shell()
   set_cloexec(WAKE_FD[0]);
   set_cloexec(WAKE_FD[1]);
 
-  PID = forkpty(&MASTER_FD, nullptr, nullptr, &ws);
+  // The shell's environment is made here, before the fork: between fork() and exec() a child of a program with several threads must
+  //  not call things that take locks, setenv() among them.
+  std::vector<std::string> environment;
+  for (char **entry = environ; entry != nullptr && *entry != nullptr; entry++)
+  {
+    const std::string_view line = *entry;
+    const std::string_view name = line.substr(0, line.find('='));
+    if (name != "TERM" && name != "COLORTERM" && name != "IMTERM" && name != "LINES" && name != "COLUMNS")
+    {
+      environment.emplace_back(line);
+    }
+  }
+  environment.emplace_back("TERM=xterm-256color");
+  environment.emplace_back("COLORTERM=truecolor");
+  environment.emplace_back("IMTERM=1");
+  std::vector<char*> envp;
+  for (std::string &line : environment)
+  {
+    envp.push_back(line.data());
+  }
+  envp.push_back(nullptr);
 
-  if (PID < 0)
+  const char *shell = std::getenv("SHELL");
+  if (shell == nullptr || *shell == '\0')
+  {
+    shell = "/bin/bash";
+  }
+  const std::string shell_path = shell;
+  std::string shell_name = shell_path;
+  char *argv[] = {shell_name.data(), nullptr};
+
+  const pid_t forked = forkpty(&MASTER_FD, nullptr, nullptr, &ws);
+  PID = forked;
+
+  if (forked < 0)
   {
     std::cerr << "imterm: forkpty failed: " << std::strerror(errno) << std::endl;
     SHELL_EXITED = true;
     return;
   }
 
-  if (PID == 0)
+  if (forked == 0)
   {
-    // The shell: a clean environment for a program on a terminal, then the program.
+    // The shell.
     close_inherited_descriptors();
-    signal(SIGPIPE, SIG_DFL);
+    // Signals back to normal: a program started in the background has Ctrl+C and Ctrl+\ ignored, which the shell and everything
+    //  it runs would inherit.
+    for (int number : {SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGPIPE, SIGTSTP, SIGTTIN, SIGTTOU, SIGCHLD})
+    {
+      signal(number, SIG_DFL);
+    }
     sigset_t none;
     sigemptyset(&none);
     sigprocmask(SIG_SETMASK, &none, nullptr);
 
-    setenv("TERM", "xterm-256color", 1);
-    setenv("COLORTERM", "truecolor", 1);
-    setenv("IMTERM", "1", 1);
-    unsetenv("LINES");
-    unsetenv("COLUMNS");
-
-    const char *shell = std::getenv("SHELL");
-    if (shell == nullptr || *shell == '\0')
-    {
-      shell = "/bin/bash";
-    }
-    execlp(shell, shell, (char*)nullptr);
+    execvpe(shell_path.c_str(), argv, envp.data());
 
     const char *message = "imterm: could not run the shell\r\n";
     if (::write(STDERR_FILENO, message, std::strlen(message)) < 0) {}
@@ -287,6 +326,12 @@ void TERMINAL::start_shell()
   }
 
   set_cloexec(MASTER_FD);
+  // Not blocking: a program that does not read what is typed must not stop the whole program (see write_all).
+  const int flags = fcntl(MASTER_FD, F_GETFL);
+  if (flags >= 0)
+  {
+    fcntl(MASTER_FD, F_SETFL, flags | O_NONBLOCK);
+  }
 }
 
 void TERMINAL::create()
@@ -314,6 +359,9 @@ void TERMINAL::write_all(const char *Data, size_t Size)
     return;
   }
 
+  // If the program reads nothing for this long, the rest is dropped.
+  int stalls_left = 2;                        // of 50 ms each
+
   while (Size > 0)
   {
     const ssize_t n = ::write(MASTER_FD, Data, Size);
@@ -323,7 +371,7 @@ void TERMINAL::write_all(const char *Data, size_t Size)
       {
         continue;
       }
-      if (errno == EAGAIN)
+      if (errno == EAGAIN && stalls_left-- > 0)
       {
         pollfd p {MASTER_FD, POLLOUT, 0};
         ::poll(&p, 1, 50);
@@ -345,11 +393,14 @@ void TERMINAL::send_command(const std::string& Characters)
 void TERMINAL::reader_thread()
 {
   char buf[65536];
+  std::chrono::steady_clock::time_point looked_for_shell {};
+  bool shell_ended = false;
+  int reads_after_end = 0;
 
   for (;;)
   {
     pollfd fds[2] = {{MASTER_FD, POLLIN, 0}, {WAKE_FD[0], POLLIN, 0}};
-    const int n = ::poll(fds, 2, -1);
+    const int n = ::poll(fds, 2, shell_ended ? 20 : 500);
 
     if (n < 0)
     {
@@ -363,6 +414,28 @@ void TERMINAL::reader_thread()
     if (fds[1].revents & POLLIN)
     {
       break;                                  // Told to stop.
+    }
+
+    // The shell may end while something it started in the background still holds the terminal: no end of file comes then.
+    if (shell_ended == false && std::chrono::steady_clock::now() - looked_for_shell > std::chrono::milliseconds(500))
+    {
+      looked_for_shell = std::chrono::steady_clock::now();
+      siginfo_t info {};
+      const pid_t child = PID.load();
+      // (WNOWAIT: only look.  It is collected below, as when the terminal closes.)
+      if (child > 0 && ::waitid(P_PID, (id_t)child, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid == child)
+      {
+        shell_ended = true;
+        continue;                             // Once more round: it may have written just before it ended.
+      }
+    }
+    if (shell_ended && (fds[0].revents & POLLIN) == 0)
+    {
+      break;                                  // It has ended and what it wrote has been read.
+    }
+    if (shell_ended && ++reads_after_end > 256)
+    {
+      break;                                  // (What holds the terminal goes on writing: enough.)
     }
 
     if (fds[0].revents & (POLLIN | POLLHUP | POLLERR))
@@ -379,6 +452,10 @@ void TERMINAL::reader_thread()
       }
 
       std::string reply;
+      while (SCREEN_WANTED.load() > 0 && STOPPING == false)
+      {
+        ::usleep(50);                         // The screen is being drawn: that goes first (see lock_screen).
+      }
       {
         std::lock_guard<std::mutex> lock(BUF_MUTEX);
         EMU.feed(buf, (size_t)got);
@@ -420,8 +497,9 @@ void TERMINAL::reader_thread()
     int status = 0;
     for (int i = 0; i < 200; i++)             // (It may take a moment to be a zombie.)
     {
-      const pid_t r = ::waitpid(PID, &status, WNOHANG);
-      if (r == PID || (r < 0 && errno != EINTR))
+      const pid_t child = PID.load();
+      const pid_t r = ::waitpid(child, &status, WNOHANG);
+      if (r == child || (r < 0 && errno != EINTR))
       {
         PID = -1;
         break;
@@ -510,7 +588,7 @@ int TERMINAL::scrollback_lines()
 
 void TERMINAL::scroll_view(int Lines)
 {
-  std::lock_guard<std::mutex> lock(BUF_MUTEX);
+  const std::unique_lock<std::mutex> lock = lock_screen();
 
   const int limit = scrollback_lines();
   const long target = (long)VIEW_OFFSET.load() + (long)Lines;
@@ -519,7 +597,7 @@ void TERMINAL::scroll_view(int Lines)
 
 void TERMINAL::scroll_view_to_top()
 {
-  std::lock_guard<std::mutex> lock(BUF_MUTEX);
+  const std::unique_lock<std::mutex> lock = lock_screen();
 
   VIEW_OFFSET = scrollback_lines();
 }
