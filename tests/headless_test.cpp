@@ -22,6 +22,7 @@ static TERMINAL_SCREEN SCREEN;
 static void frame()
 {
   SD.PROGRAM_TIME.update_frame_time();
+  SD.PANEL_CONTROL.COLOR_SELECT.set_frame_time(SD.PROGRAM_TIME.current_frame_time());
   ImGui::NewFrame();
   ImGui::SetNextWindowPos(ImVec2(0, 0));
   ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
@@ -99,6 +100,9 @@ int main()
   io.Fonts->AddFontFromFileTTF("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", 18.0f);
   SD.PANEL_CONTROL.FONT_CONSOLE = io.Fonts->AddFontFromFileTTF("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 18.0f);
   SD.PANEL_CONTROL.FONT_CONSOLE_BOLD = io.Fonts->AddFontFromFileTTF("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", 18.0f);
+  SD.PROGRAM_TIME.update_frame_time();
+  SD.PANEL_CONTROL.COLOR_SELECT.init_and_set_intensity(SD.PROGRAM_TIME.current_frame_time(), 1.0f);
+  SD.PANEL_CONTROL.COLOR_SELECT.void_color_set(SD.PROGRAM_TIME.current_frame_time(), RAS_RED);
   SD.PANEL_CONTROL.FONT_CONSOLE_ITALIC = io.Fonts->AddFontFromFileTTF("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Oblique.ttf", 18.0f);
   check(SD.PANEL_CONTROL.FONT_CONSOLE != nullptr, "console font loaded");
 
@@ -307,6 +311,49 @@ int main()
   {
     std::lock_guard<std::mutex> lock(SD.TERMINAL_THREAD.BUF_MUTEX);
     check(SD.TERMINAL_THREAD.PLOT.visible() == 0, "clearing the screen takes the ReGIS drawing away");
+  }
+
+  // Corpo mode: cells' colors go onto black - theme - grey - white; the change fades.
+  {
+    CORPO_PALETTE palette;                           // theme red, white white, all the way over
+    palette.BLEND = 1.0f;
+    check(corpo_color(IM_COL32(0, 0, 0, 255), palette) == IM_COL32(0, 0, 0, 255), "corpo: black stays black");
+    check(corpo_color(IM_COL32(255, 255, 255, 255), palette) == IM_COL32(255, 255, 255, 255), "corpo: white stays white");
+    const ImU32 blue = corpo_color(IM_COL32(0, 0, 238, 255), palette);
+    check((blue & 0xFF) > 200 && ((blue >> 8) & 0xFF) < 40 && ((blue >> 16) & 0xFF) < 40, "corpo: blue becomes about the theme color");
+
+    TERMINAL_CELL cell;                              // white letter on a yellow background: both bright, kept apart
+    cell.CH = U'x';
+    cell.FG = vtmux::Color{vtmux::Color::Indexed, 15, 0, 0};
+    cell.BG = vtmux::Color{vtmux::Color::Indexed, 11, 0, 0};
+    const CELL_STYLE style = resolve_cell_style_corpo(cell, CELL_COLOR_MODE::COLOR, IM_COL32(255, 255, 255, 255), true, palette);
+    check(corpo_level(style.BG) - corpo_level(style.FG) > 0.5f, "corpo: a letter too close to its background is moved away");
+  }
+
+  type("clear; printf '\\033[32mGREEN\\033[0m \\033[44mBLUE\\033[0m\\n'");
+  press(ImGuiKey_Enter);
+  frames(40);
+  {
+    COLOR_COMBOS &colors = SD.PANEL_CONTROL.COLOR_SELECT;
+    colors.set_neo_duration(300.0f);
+    SCREEN.set_color_mode(true);
+    frames(3);
+    check(drew_color(palette_color(2)), "before corpo: green is drawn green");
+    colors.void_color_v_set(SD.PROGRAM_TIME.current_frame_time(), true);
+    frames(2);
+    frames(60);                                      // the terminal's own fade is 2 seconds
+    frames(60);
+    check(!drew_color(palette_color(2)), "corpo: green is no longer drawn green");
+    check(!drew_color(palette_color(4)), "corpo: the blue background is no longer blue");
+    check(drew_color(IM_COL32(255, 255, 255, 255)), "corpo: ordinary text is white");
+    colors.void_color_v_set(SD.PROGRAM_TIME.current_frame_time(), false);
+    frames(60);
+    frames(70);
+    check(drew_color(palette_color(2)), "after corpo: green is green again");
+    SCREEN.set_color_mode(false);
+    type("clear");
+    press(ImGuiKey_Enter);
+    frames(30);
   }
 
   // ReGIS colours: the colour map (S(M..)) and the colour of a line (W(I..)).  Mono draws every line white; Color draws the register's colour.

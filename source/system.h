@@ -10,6 +10,7 @@
 #include <string>
 
 #include "imgui.h"
+#include "screen4_helper.h"
 #include "terminal.h"
 
 struct PROGRAM_TIME_CLOCK
@@ -39,6 +40,8 @@ struct PANEL_CONTROL_STATE
   ImFont* FONT_CONSOLE_ITALIC = nullptr;
   ImFont* FONT_CONSOLE_BOLD_ITALIC = nullptr;
   PANELS_STATE PANELS;
+
+  COLOR_COMBOS COLOR_SELECT;    // All working colors (rasfled's own classes; the same name and place as in rasfled).
 
   // rasfled turns its own keyboard commands off while the terminal has the keyboard.
   //  imterm has no other commands.

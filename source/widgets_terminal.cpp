@@ -26,7 +26,10 @@ void TERMINAL_SCREEN::draw_rows(system_data &sdSysData, TERMINAL &Term, ImVec2 O
   //  color with it, so a row is a few runs of cells with the same style.  Where each run starts is worked out from its column
   //  (column * cell width), not from the text before it.
   ImDrawList *list = ImGui::GetWindowDrawList();
-  const ImU32 default_fg = ImGui::GetColorU32(ImGuiCol_Text);
+  const CORPO_PALETTE &corpo = CORPO;
+  // Ordinary text and the cursor: the text color, or on the way to the corpo white.
+  const ImU32 default_fg = corpo_mix(ImGui::GetColorU32(ImGuiCol_Text), corpo.WHITE, corpo.BLEND);
+  const ImU32 own_text_color = ImGui::GetColorU32(ImGuiCol_Text);
   const CELL_COLOR_MODE mode = COLOR_MODE ? CELL_COLOR_MODE::COLOR : CELL_COLOR_MODE::MONO;
 
   auto font_for = [&](const CELL_STYLE &Style) -> ImFont*
@@ -63,7 +66,7 @@ void TERMINAL_SCREEN::draw_rows(system_data &sdSysData, TERMINAL &Term, ImVec2 O
     row_styles.resize((size_t)cols);
     for (int col = 0; col < cols; col++)
     {
-      row_styles[(size_t)col] = resolve_cell_style(row_cells[(size_t)col], mode, default_fg, CURSOR_ON);
+      row_styles[(size_t)col] = resolve_cell_style_corpo(row_cells[(size_t)col], mode, own_text_color, CURSOR_ON, corpo);
     }
 
     // Backgrounds: one rectangle for each run of cells with the same one.
@@ -461,6 +464,27 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
 
         // ReGIS vector graphics: a black screen with the shapes in white, drawn over the
         //  text or under it.  (Draws nothing when there are no shapes.)
+        // Corpo mode: the theme color and white of this frame from COLOR_SELECT, and how far the change from normal has got.  The fade is
+        //  rasfled's own NEO_COLOR, going between black (0) and white (1): the red of it is the part.
+        {
+          COLOR_COMBOS &colors = sdSysData.PANEL_CONTROL.COLOR_SELECT;
+          const unsigned long time = sdSysData.PROGRAM_TIME.current_frame_time();
+          const float target = colors.void_color_v() ? 1.0f : 0.0f;
+          CORPO.BLEND = CORPO_FADE.color(time, ImColor(target, target, target, 1.0f)).Value.x;
+
+          // In corpo mode every color index but black holds the theme.  The index of the theme's own color is read (red for a red
+          //  theme), so that on the way in no other hue shows; a custom color has none, white is read.  The theme of the last corpo
+          //  frame is kept for the way out.
+          if (colors.void_color_v())
+          {
+            const int number = colors.void_colr();
+            ImColor theme = colors.neo_color_STANDARD((number >= RAS_WHITE && number <= RAS_PINK) ? number : RAS_WHITE);
+            theme.Value.w = 1.0f;                                     // (STANDARD is see-through; a terminal cell is not.)
+            CORPO.THEME = theme;
+          }
+          CORPO.WHITE = colors.neo_color_TEXT(RAS_WHITE);
+        }
+
         auto draw_graphics = [&]()
         {
           if (Term.PLOT.visible() > 0 && Term.view_offset() == 0)     // (the drawing belongs to the live screen)
@@ -480,7 +504,8 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
             regis_draw(graphics_list, Term.PLOT, text_screen_position,
                         ImVec2(cell_width * plane_cols, font_height * plane_rows),
                         (float)(plane_cols * plane_cell_w), (float)(plane_rows * plane_cell_h),
-                        COLOR_MODE, GRAPHICS_ON_TOP);   // the register colours in Color mode; the black screen only when over the text
+                        COLOR_MODE || CORPO.BLEND > 0.0f, GRAPHICS_ON_TOP,   // the register colours in Color mode; the black screen only over text
+                        CORPO.BLEND > 0.0f ? std::function<ImU32(ImU32)>([&](ImU32 Color) { return corpo_color(Color, CORPO); }) : nullptr);
 
             graphics_list->PopClipRect();
           }
@@ -607,6 +632,26 @@ void TERMINAL_SCREEN::display(system_data &sdSysData)
                                         RAS_RED, RAS_BLUE, sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON_TAB))
       {
         COLOR_MODE = !COLOR_MODE;
+      }
+
+      // Corpo mode, and its theme color.  (rasfled sets these from its own panels; these two buttons are imterm's.)
+      ImGui::SameLine();
+      if (BC_CORPO.button_toggle_color(sdSysData, "Corpo", "Normal",
+                                        sdSysData.PANEL_CONTROL.COLOR_SELECT.void_color_v(),
+                                        RAS_RED, RAS_BLUE, sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON_TAB))
+      {
+        sdSysData.PANEL_CONTROL.COLOR_SELECT.toggle_void_color(sdSysData.PROGRAM_TIME.current_frame_time());
+      }
+      if (sdSysData.PANEL_CONTROL.COLOR_SELECT.void_color_v())
+      {
+        ImGui::SameLine();
+        if (ImGui::Button("Theme##imterm_theme", sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON_TAB))
+        {
+          // The next named color, White to Pink.  (A custom color counts as before the first.)
+          const int current = sdSysData.PANEL_CONTROL.COLOR_SELECT.void_colr();
+          const int next = (current < RAS_WHITE || current >= RAS_PINK) ? RAS_WHITE : current + 1;
+          sdSysData.PANEL_CONTROL.COLOR_SELECT.void_color_set(sdSysData.PROGRAM_TIME.current_frame_time(), next);
+        }
       }
     }
 

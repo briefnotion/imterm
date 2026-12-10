@@ -10,6 +10,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cfloat>
+#include <atomic>
+#include <chrono>
+#include <thread>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -19,6 +22,7 @@
 #include <GLFW/glfw3.h>
 
 #include "imgui.h"
+#include "imgui_internal.h"      // (the input queue, for the frame pacing)
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 
@@ -31,6 +35,34 @@ static const float CONSOLE_FONT_SIZE = 18.0f;
 static void glfw_error_callback(int error, const char *description)
 {
   fprintf(stderr, "GLFW Error %d: %s\n", error, description);
+}
+
+// IMTERM_CORPO: a color name or RRGGBB.  Anything else leaves the theme as it was.
+static void corpo_theme_from_name(system_data &sdSysData, const std::string &Name)
+{
+  static const struct { const char *NAME; int NUMBER; } names[] =
+  {
+    {"white", RAS_WHITE}, {"grey", RAS_GREY}, {"red", RAS_RED}, {"orange", RAS_ORANGE}, {"yellow", RAS_YELLOW},
+    {"green", RAS_GREEN}, {"cyan", RAS_CYAN}, {"blue", RAS_BLUE}, {"purple", RAS_PURPLE}, {"pink", RAS_PINK},
+  };
+
+  COLOR_COMBOS &colors = sdSysData.PANEL_CONTROL.COLOR_SELECT;
+  for (const auto &entry : names)
+  {
+    if (Name == entry.NAME)
+    {
+      colors.void_color_set(sdSysData.PROGRAM_TIME.current_frame_time(), entry.NUMBER);
+      return;
+    }
+  }
+
+  const std::string hex = (!Name.empty() && Name[0] == '#') ? Name.substr(1) : Name;
+  if (hex.size() == 6 && hex.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos)
+  {
+    const long value = std::strtol(hex.c_str(), nullptr, 16);
+    colors.void_color_set(sdSysData.PROGRAM_TIME.current_frame_time(),
+                          (float)((value >> 16) & 0xFF) / 255.0f, (float)((value >> 8) & 0xFF) / 255.0f, (float)(value & 0xFF) / 255.0f, 1.0f);
+  }
 }
 
 static const ImWchar glyph_ranges[] =
@@ -216,8 +248,26 @@ int main()
   sdSysData.PANEL_CONTROL.FONT_CONSOLE_ITALIC = load_console_variant(io, "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Oblique.ttf", CONSOLE_FONT_SIZE);
   sdSysData.PANEL_CONTROL.FONT_CONSOLE_BOLD_ITALIC = load_console_variant(io, "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-BoldOblique.ttf", CONSOLE_FONT_SIZE);
 
-  // Start the shell.
+  // Start the shell.  New output wakes the loop below.
+  std::atomic<bool> new_output{false};
+  sdSysData.TERMINAL_THREAD.set_on_output([&new_output]() { new_output = true; glfwPostEmptyEvent(); });
   sdSysData.TERMINAL_THREAD.create();
+
+  // Colors, as rasfled starts them.  The corpo theme color: IMTERM_CORPO=red (or orange, yellow, green, cyan, blue, purple, pink, white,
+  //  grey, or RRGGBB) starts in corpo mode with it; otherwise it is red, and the Corpo button switches the mode on.
+  {
+    COLOR_COMBOS &colors = sdSysData.PANEL_CONTROL.COLOR_SELECT;
+    sdSysData.PROGRAM_TIME.update_frame_time();
+    colors.init_and_set_intensity(sdSysData.PROGRAM_TIME.current_frame_time(), 1.0f);
+    colors.void_color_set(sdSysData.PROGRAM_TIME.current_frame_time(), RAS_RED);
+
+    const char *corpo = getenv("IMTERM_CORPO");
+    if (corpo != nullptr && *corpo != '\0')
+    {
+      corpo_theme_from_name(sdSysData, corpo);
+      colors.void_color_v_set(sdSysData.PROGRAM_TIME.current_frame_time(), true);
+    }
+  }
 
   TERMINAL_SCREEN terminal_screen;
   if (getenv("IMTERM_COLOR") != nullptr)                 // Start with the cells' own colors (the Color button on the console switches too).
@@ -231,6 +281,19 @@ int main()
   const char *exit_after = getenv("IMTERM_EXIT_AFTER_FRAMES");
   long frames_left = exit_after ? atol(exit_after) : -1;
 
+  // Frame pacing.  A terminal mostly sits still, so frames are not drawn at the screen's rate all the time:
+  //   something happening (input, output, a new window size):  up to FRAMES_PER_SECOND, and on for STAY_AWAKE after the last of it
+  //                                                            (the color fades take 2 seconds);
+  //   nothing happening:                                       the loop sleeps, waking every IDLE_WAIT for the blinking cursor,
+  //                                                            and at once for input or output.
+  const double FRAMES_PER_SECOND = 30.0;
+  const double STAY_AWAKE = 2.5;
+  const double IDLE_WAIT = 0.125;
+  double awake_until = glfwGetTime() + STAY_AWAKE;
+  double last_frame = 0.0;
+  int last_width = 0;
+  int last_height = 0;
+
   while (!glfwWindowShouldClose(window) && !sdSysData.TERMINAL_THREAD.SHELL_EXITED)
   {
     if (frames_left >= 0 && frames_left-- == 0)
@@ -239,9 +302,37 @@ int main()
       continue;
     }
 
-    glfwPollEvents();
+    if (glfwGetTime() < awake_until || frames_left >= 0)
+    {
+      const double wait = last_frame + 1.0 / FRAMES_PER_SECOND - glfwGetTime();
+      if (wait > 0.0)
+      {
+        std::this_thread::sleep_for(std::chrono::duration<double>(wait));
+      }
+      glfwPollEvents();
+    }
+    else
+    {
+      glfwWaitEventsTimeout(IDLE_WAIT);
+    }
+    last_frame = glfwGetTime();
+
+    // Anything new?  (Input waits in ImGui's queue until NewFrame takes it.)
+    {
+      int width = 0;
+      int height = 0;
+      glfwGetFramebufferSize(window, &width, &height);
+      if (new_output.exchange(false) || ImGui::GetCurrentContext()->InputEventsQueue.Size > 0 ||
+          width != last_width || height != last_height)
+      {
+        awake_until = last_frame + STAY_AWAKE;
+      }
+      last_width = width;
+      last_height = height;
+    }
 
     sdSysData.PROGRAM_TIME.update_frame_time();
+    sdSysData.PANEL_CONTROL.COLOR_SELECT.set_frame_time(sdSysData.PROGRAM_TIME.current_frame_time());   // (as SCREEN4::draw does)
 
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
@@ -280,6 +371,8 @@ int main()
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     glfwSwapBuffers(window);
   }
+
+  sdSysData.TERMINAL_THREAD.set_on_output(nullptr);    // The reader must not call GLFW once it is closing.
 
   ImGui_ImplOpenGL3_Shutdown();
   ImGui_ImplGlfw_Shutdown();

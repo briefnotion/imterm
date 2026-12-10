@@ -18,6 +18,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <functional>
 #include <vector>
 #include <sys/types.h>
 
@@ -70,6 +71,9 @@ class TERMINAL : private vtmux::EmulatorListener
   private:
 
   pid_t PID = -1;
+  std::mutex ON_OUTPUT_MUTEX;
+  std::function<void()> ON_OUTPUT;
+  void tell_output();
   int MASTER_FD = -1;
   int WAKE_FD[2] = {-1, -1};          // The reader thread waits on this too, so it can be told to stop.
   std::thread T;
@@ -133,6 +137,10 @@ class TERMINAL : private vtmux::EmulatorListener
   TERMINAL& operator=(const TERMINAL&) = delete;
 
   void create();                                      // Start the shell and the reader thread.
+
+  // Called by the reader thread when the screen may have changed (output came, or the shell ended), without BUF_MUTEX held.  A program
+  //  that sleeps while nothing happens uses it to wake up.  nullptr: nobody is told.  (Setting it waits for a call in progress.)
+  void set_on_output(std::function<void()> Callback);
   void send_command(const std::string& Characters);   // Keys typed, to the shell.
   std::mutex& get_mutex();
 

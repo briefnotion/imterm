@@ -91,6 +91,18 @@ attributes to draw with.  Anything to be done with colors (a theme, a limited pa
 Not done: a per-pixel treatment (dithering, palette limits, scanlines) would need the text-to-bitmap approach; `resolve_cell_style` would
 be shared by it.  Not checked in a real window yet, only by the headless tests (which look at the colors of the draw data).
 
+## Corpo mode
+
+A third look, from rasfled: only white, a theme color and black (with the shades between).  rasfled's objects each name the color they
+fade to; a letter on a terminal screen cannot, so its own color is placed by brightness on one scale: black, theme, grey, white
+(`source/corpo_colors.h` has the levels).  A letter that would land too close to its background is moved to black or white.  ReGIS lines
+are put on the same scale.
+
+The *Corpo* button switches it (`COLOR_SELECT.toggle_void_color`, as in rasfled), *Theme* steps through the named colors, and
+`IMTERM_CORPO=red|orange|yellow|green|cyan|blue|purple|pink|white|grey|RRGGBB` starts in it.  The theme color and the change of theme
+fade by rasfled's `NEO_COLOR` classes (copied unchanged into `screen4_helper.*`), and so does the change into and out of corpo mode;
+the frame time is set once per main loop.
+
 ## ReGIS colours and layers
 
 ReGIS shapes keep the colour register they were drawn in (`W(I..)`, number or letter); the colour map (`S(M..)`, HLS, RGB or a letter,

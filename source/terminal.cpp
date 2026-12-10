@@ -410,6 +410,7 @@ void TERMINAL::reader_thread()
       {
         write_all(reply.data(), reply.size());
       }
+      tell_output();
     }
   }
 
@@ -428,6 +429,22 @@ void TERMINAL::reader_thread()
       ::usleep(5000);
     }
     SHELL_EXITED = true;
+    tell_output();
+  }
+}
+
+void TERMINAL::set_on_output(std::function<void()> Callback)
+{
+  std::lock_guard<std::mutex> lock(ON_OUTPUT_MUTEX);
+  ON_OUTPUT = std::move(Callback);
+}
+
+void TERMINAL::tell_output()
+{
+  std::lock_guard<std::mutex> lock(ON_OUTPUT_MUTEX);
+  if (ON_OUTPUT)
+  {
+    ON_OUTPUT();
   }
 }
 

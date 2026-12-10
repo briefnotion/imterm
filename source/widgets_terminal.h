@@ -64,6 +64,11 @@ class TERMINAL_SCREEN
   bool COLOR_MODE = false;
   BUTTON_TOGGLE_COLOR BC_COLOR_MODE;
 
+  // Corpo mode: the colors of this frame, and the fade into and out of it (see corpo_colors.h).
+  BUTTON_TOGGLE_COLOR BC_CORPO;
+  CORPO_PALETTE CORPO;
+  NEO_COLOR CORPO_FADE;
+
   // Scratch space for drawing a row, kept between frames.
   std::vector<std::vector<TERMINAL_CELL>> ALL_CELLS;
   std::vector<std::vector<CELL_STYLE>> ALL_STYLES;

@@ -21,6 +21,8 @@
 #include <algorithm>
 #include <vector>
 
+#include <functional>
+
 #include "imgui.h"
 
 #include "regis_plot.h"
@@ -169,7 +171,8 @@ inline void regis_fill_concave(ImDrawList *Draw_List, const std::vector<ImVec2> 
 inline void regis_draw(ImDrawList *Draw_List, const REGIS_PLOT &Plot,
                         ImVec2 Area_Position, ImVec2 Area_Size,
                         float Surface_Width, float Surface_Height,
-                        bool Use_Colors = false, bool Fill_Screen = true)
+                        bool Use_Colors = false, bool Fill_Screen = true,
+                        const std::function<ImU32(ImU32)> &Remap = nullptr)
 {
   // Use_Colors: shapes are drawn in the colour register they were drawn in (the map the program set), not all in white.
   // Fill_Screen: the area is first filled black, as a ReGIS screen is, hiding what is under it.  Without it only the lines are drawn,
@@ -226,6 +229,11 @@ inline void regis_draw(ImDrawList *Draw_List, const REGIS_PLOT &Plot,
     {
       const uint32_t rgb = Plot.map_color(shape.REGISTER);
       color = IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 255);
+    }
+
+    if (Remap && shape.ERASED == false)
+    {
+      color = Remap(color);     // (corpo mode)
     }
 
     if (shape.FILLED)

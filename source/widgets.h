@@ -25,9 +25,15 @@ class BUTTON_TOGGLE_COLOR
   bool button_toggle_color(system_data &sdSysData, string True_Value_Text, string False_Value_Text,
                            bool Toggle, int True_Color, int False_Color, ImVec2 Size)
   {
-    (void)sdSysData; (void)True_Color; (void)False_Color;
+    (void)True_Color; (void)False_Color;
 
-    ImGui::PushStyleColor(ImGuiCol_Button, Toggle ? ImVec4(0.9f, 0.1f, 0.1f, 1.0f) : ImVec4(0.1f, 0.1f, 0.9f, 1.0f));
+    ImVec4 color = Toggle ? ImVec4(0.9f, 0.1f, 0.1f, 1.0f) : ImVec4(0.1f, 0.1f, 0.9f, 1.0f);
+    if (sdSysData.PANEL_CONTROL.COLOR_SELECT.void_color_v())
+    {
+      color = sdSysData.PANEL_CONTROL.COLOR_SELECT.neo_color_STANDARD(RAS_BLUE);     // (the theme color)
+      color.w = Toggle ? 0.9f : 0.5f;
+    }
+    ImGui::PushStyleColor(ImGuiCol_Button, color);
     const bool pressed = ImGui::Button(((Toggle ? True_Value_Text : False_Value_Text) + "##imterm_toggle").c_str(), Size);
     ImGui::PopStyleColor();
 
