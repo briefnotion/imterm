@@ -56,3 +56,6 @@ target_link_libraries(imterm PRIVATE
   ${UTIL_LIBRARIES}
   ${CMAKE_DL_LIBS}
 )
+
+# A load generator to run inside the terminal (./imterm_stress --help).  It stands on its own: nothing of imterm's, no libraries.
+add_executable(imterm_stress ../tools/imterm_stress.cpp)

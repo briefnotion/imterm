@@ -7,12 +7,10 @@
 //  (bold, dim, italic, underline, strike, blink, reverse).  The widget asks resolve_cell_style() what to draw with, and does not
 //  look at colors itself.  Anything to be done with colors (a theme, a limited palette, tinting, ...) goes here.
 //
-//  CELL_COLOR_MODE::MONO   what rasfled's console always did: one color.  A cell in reverse, or with a background color, is the
-//                          text color with black letters.  Nothing else about the cell is shown.
-//  CELL_COLOR_MODE::COLOR  the cell's own colors and attributes.
+//  Normally a cell is drawn in its own colors and attributes.
 //
-//  Corpo mode (rasfled's COLOR_SELECT.void_color_v()) lies over either: resolve_cell_style_corpo() puts the cell's own colors on the
-//  black - theme - grey - white scale of corpo_colors.h, fading from whichever of the two was showing.
+//  Corpo mode (rasfled's COLOR_SELECT.void_color_v()) lies over that: resolve_cell_style_corpo() puts the cell's colors on the
+//  black - theme - grey - white scale of corpo_colors.h, fading from the cell's own.
 // ***************************************************************************************
 
 #ifndef CELL_COLORS_H
@@ -24,12 +22,6 @@
 
 #include "terminal.h"
 #include "corpo_colors.h"
-
-enum class CELL_COLOR_MODE
-{
-  MONO,
-  COLOR
-};
 
 // What to draw a cell with.
 struct CELL_STYLE
@@ -92,23 +84,11 @@ inline ImU32 cell_color_scaled(ImU32 Color, float Factor)
 }
 
 // Default_FG: the color of ordinary text.  Blink_On: the blink phase, for cells that blink.
-inline CELL_STYLE resolve_cell_style(const TERMINAL_CELL &Cell, CELL_COLOR_MODE Mode, ImU32 Default_FG, bool Blink_On)
+inline CELL_STYLE resolve_cell_style(const TERMINAL_CELL &Cell, ImU32 Default_FG, bool Blink_On)
 {
   CELL_STYLE style;
   style.FG = Default_FG;
 
-  if (Mode == CELL_COLOR_MODE::MONO)
-  {
-    if (Cell.REVERSE || Cell.BG.kind != vtmux::Color::Default)
-    {
-      style.HAS_BG = true;
-      style.BG = Default_FG;
-      style.FG = IM_COL32(0, 0, 0, 255);
-    }
-    return style;
-  }
-
-  // COLOR
   const bool bold = (Cell.ATTRS & vtmux::ATTR_BOLD) != 0;
 
   ImU32 foreground = cell_color_rgb(Cell.FG, bold, Default_FG);
@@ -144,17 +124,13 @@ inline CELL_STYLE resolve_cell_style(const TERMINAL_CELL &Cell, CELL_COLOR_MODE 
 }
 
 // The same with corpo mode laid over it, as far as Palette.BLEND says.
-inline CELL_STYLE resolve_cell_style_corpo(const TERMINAL_CELL &Cell, CELL_COLOR_MODE Mode, ImU32 Default_FG, bool Blink_On,
-                                            const CORPO_PALETTE &Palette)
+inline CELL_STYLE resolve_cell_style_corpo(const TERMINAL_CELL &Cell, ImU32 Default_FG, bool Blink_On, const CORPO_PALETTE &Palette)
 {
-  const CELL_STYLE normal = resolve_cell_style(Cell, Mode, Default_FG, Blink_On);
+  CELL_STYLE style = resolve_cell_style(Cell, Default_FG, Blink_On);
   if (Palette.BLEND <= 0.0f)
   {
-    return normal;
+    return style;
   }
-
-  // Corpo mode works from the cell's own colors, with ordinary text as white.
-  CELL_STYLE style = resolve_cell_style(Cell, CELL_COLOR_MODE::COLOR, IM_COL32(255, 255, 255, 255), Blink_On);
 
   const ImU32 black = IM_COL32(0, 0, 0, 255);
   const ImU32 own_background = style.HAS_BG ? style.BG : black;
@@ -171,11 +147,10 @@ inline CELL_STYLE resolve_cell_style_corpo(const TERMINAL_CELL &Cell, CELL_COLOR
   const ImU32 corpo_letter = corpo_ramp(letter_level, Palette);
   const ImU32 corpo_background = corpo_ramp(background_level, Palette);
 
-  // Fade from what the normal mode shows to what corpo shows.
-  const ImU32 normal_background = normal.HAS_BG ? normal.BG : black;
-  style.HAS_BG = style.HAS_BG || normal.HAS_BG;
-  style.BG = corpo_mix(normal_background, corpo_background, Palette.BLEND);
-  style.FG = corpo_mix(normal.FG, corpo_letter, Palette.BLEND);
+  // Fade from the cell's own colors to the corpo ones.
+  style.HAS_BG = style.HAS_BG || corpo_background != black;
+  style.BG = corpo_mix(own_background, corpo_background, Palette.BLEND);
+  style.FG = corpo_mix(style.FG, corpo_letter, Palette.BLEND);
 
   return style;
 }

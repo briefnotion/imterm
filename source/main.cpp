@@ -270,10 +270,6 @@ int main()
   }
 
   TERMINAL_SCREEN terminal_screen;
-  if (getenv("IMTERM_COLOR") != nullptr)                 // Start with the cells' own colors (the Color button on the console switches too).
-  {
-    terminal_screen.set_color_mode(true);
-  }
   bool window_fitted = false;
   const ImVec4 clear_color = ImVec4(0.0f, 0.0f, 0.0f, 1.0f);
 

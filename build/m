@@ -3,7 +3,7 @@
 #   ./m          build imterm (configures first if needed)
 #   ./m test     build it, then run the headless tests (no window needed)
 #   ./m clean    remove what was built (the scripts stay)
-# The program ends up here as ./imterm
+# The program ends up here as ./imterm, with ./imterm_stress (a load generator to run inside it)
 set -e
 cd "$(dirname "$0")"
 
@@ -44,4 +44,5 @@ if [ "$1" = "test" ]; then
 else
     echo
     echo "built: $(pwd)/imterm"
+    echo "built: $(pwd)/imterm_stress   (run it inside the terminal; --help)"
 fi

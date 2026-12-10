@@ -30,7 +30,6 @@ void TERMINAL_SCREEN::draw_rows(system_data &sdSysData, TERMINAL &Term, ImVec2 O
   // Ordinary text and the cursor: the text color, or on the way to the corpo white.
   const ImU32 default_fg = corpo_mix(ImGui::GetColorU32(ImGuiCol_Text), corpo.WHITE, corpo.BLEND);
   const ImU32 own_text_color = ImGui::GetColorU32(ImGuiCol_Text);
-  const CELL_COLOR_MODE mode = COLOR_MODE ? CELL_COLOR_MODE::COLOR : CELL_COLOR_MODE::MONO;
 
   auto font_for = [&](const CELL_STYLE &Style) -> ImFont*
   {
@@ -66,7 +65,7 @@ void TERMINAL_SCREEN::draw_rows(system_data &sdSysData, TERMINAL &Term, ImVec2 O
     row_styles.resize((size_t)cols);
     for (int col = 0; col < cols; col++)
     {
-      row_styles[(size_t)col] = resolve_cell_style_corpo(row_cells[(size_t)col], mode, own_text_color, CURSOR_ON, corpo);
+      row_styles[(size_t)col] = resolve_cell_style_corpo(row_cells[(size_t)col], own_text_color, CURSOR_ON, corpo);
     }
 
     // Backgrounds: one rectangle for each run of cells with the same one.
@@ -89,7 +88,7 @@ void TERMINAL_SCREEN::draw_rows(system_data &sdSysData, TERMINAL &Term, ImVec2 O
 
   }
 
-  // The layers, bottom to top: backgrounds, (ReGIS graphics, when they are below the text), letters.  So the drawn lines show over a
+  // The layers, bottom to top: backgrounds, ReGIS graphics, letters.  So the drawn lines show over a
   //  cell's background color, and the letters over the lines.
   if (Between_Backgrounds_And_Letters)
   {
@@ -176,6 +175,40 @@ void TERMINAL_SCREEN::draw_rows(system_data &sdSysData, TERMINAL &Term, ImVec2 O
       }
     }
   }
+}
+
+// ---------------------------------------------------------------------------------------
+
+// A key's sequence with the modifiers held, the way xterm sends them:  ESC [ 1 ; m A  for the arrows and  ESC [ n ; m ~  for the keys
+//  that end in "~", where m is 1, plus 1 for Shift, 2 for Alt and 4 for Ctrl.  (vtmux switches consoles on Alt with the arrows,
+//  ESC [ 1 ; 3 C and D.)
+static std::string terminal_modified_key(const std::string &Sequence, bool Shift, bool Alt, bool Ctrl)
+{
+  const int modifiers = 1 + (Shift ? 1 : 0) + (Alt ? 2 : 0) + (Ctrl ? 4 : 0);
+  if (modifiers == 1 || Sequence.empty())
+  {
+    return Sequence;
+  }
+
+  // An arrow, as ESC [ X or ESC O X.
+  if (Sequence.size() == 3 && Sequence[0] == '\x1B' && Sequence[2] >= 'A' && Sequence[2] <= 'D')
+  {
+    return "\x1B[1;" + std::to_string(modifiers) + Sequence[2];
+  }
+  if (Sequence.size() > 2 && Sequence[0] == '\x1B' && Sequence.back() == '~')
+  {
+    return Sequence.substr(0, Sequence.size() - 1) + ";" + std::to_string(modifiers) + "~";
+  }
+  if (Sequence == "\x09")
+  {
+    return Shift ? "\x1B[Z" : Sequence;                    // Shift+Tab
+  }
+  // Enter, Backspace, Ctrl+letter and the like: Alt puts ESC in front.
+  if (Alt && Sequence[0] != '\x1B')
+  {
+    return "\x1B" + Sequence;
+  }
+  return Sequence;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -370,6 +403,34 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
         }
       }
 
+      // Alt with a letter or a digit: ESC and the character (bash's Alt+B, Alt+F, Alt+.).  Held Alt gives no typed character, so it is
+      //  made from the key.  Only the left Alt: the right one is AltGr on many keyboards.
+      if (command_to_send.empty() && ImGui::IsKeyDown(ImGuiKey_LeftAlt) && ImGui::GetIO().KeyCtrl == false)
+      {
+        for (int i = ImGuiKey_A; i <= ImGuiKey_Z && command_to_send.empty(); i++)
+        {
+          if (ImGui::IsKeyPressed((ImGuiKey)i, true))
+          {
+            command_to_send = std::string("\x1B") + (char)((ImGui::GetIO().KeyShift ? 'A' : 'a') + (i - ImGuiKey_A));
+          }
+        }
+        for (int i = ImGuiKey_0; i <= ImGuiKey_9 && command_to_send.empty(); i++)
+        {
+          if (ImGui::IsKeyPressed((ImGuiKey)i, true))
+          {
+            command_to_send = std::string("\x1B") + (char)('0' + (i - ImGuiKey_0));
+          }
+        }
+        if (command_to_send.empty() && ImGui::IsKeyPressed(ImGuiKey_Period, true))
+        {
+          command_to_send = "\x1B.";
+        }
+      }
+      else
+      {
+        command_to_send = terminal_modified_key(command_to_send, ImGui::GetIO().KeyShift, ImGui::GetIO().KeyAlt, ImGui::GetIO().KeyCtrl);
+      }
+
       // --- Send Command ---
       if (!command_to_send.empty())
       {
@@ -462,8 +523,6 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
         const int term_rows = Term.rows();
         const int term_cols = Term.cols();
 
-        // ReGIS vector graphics: a black screen with the shapes in white, drawn over the
-        //  text or under it.  (Draws nothing when there are no shapes.)
         // Corpo mode: the theme color and white of this frame from COLOR_SELECT, and how far the change from normal has got.  The fade is
         //  rasfled's own NEO_COLOR, going between black (0) and white (1): the red of it is the part.
         {
@@ -485,6 +544,7 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
           CORPO.WHITE = colors.neo_color_TEXT(RAS_WHITE);
         }
 
+        // ReGIS vector graphics: the lines, drawn between the backgrounds and the letters.  (Draws nothing when there are no shapes.)
         auto draw_graphics = [&]()
         {
           if (Term.PLOT.visible() > 0 && Term.view_offset() == 0)     // (the drawing belongs to the live screen)
@@ -504,16 +564,16 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
             regis_draw(graphics_list, Term.PLOT, text_screen_position,
                         ImVec2(cell_width * plane_cols, font_height * plane_rows),
                         (float)(plane_cols * plane_cell_w), (float)(plane_rows * plane_cell_h),
-                        COLOR_MODE || CORPO.BLEND > 0.0f, GRAPHICS_ON_TOP,   // the register colours in Color mode; the black screen only over text
+                        true, false,   // the register colours; no black screen: the cells' backgrounds show
                         CORPO.BLEND > 0.0f ? std::function<ImU32(ImU32)>([&](ImU32 Color) { return corpo_color(Color, CORPO); }) : nullptr);
 
             graphics_list->PopClipRect();
           }
         };
 
-        // Backgrounds, then the graphics (unless they are to cover the text), then the letters.
+        // Backgrounds, then the graphics, then the letters.
         draw_rows(sdSysData, Term, text_screen_position, cell_width, font_height, term_rows, term_cols,
-                  [&]() { if (GRAPHICS_ON_TOP == false) { draw_graphics(); } });
+                  draw_graphics);
 
         // Looking back: say so, and how far, at the top right.
         if (Term.view_offset() > 0)
@@ -527,11 +587,6 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
         }
 
         ImGui::PopFont();
-
-        if (GRAPHICS_ON_TOP)
-        {
-          draw_graphics();    // After the text: it covers it.
-        }
       }
     }
     //ImGui::EndChild();
@@ -617,25 +672,7 @@ void TERMINAL_SCREEN::display(system_data &sdSysData)
       // imterm: no terminal tabs, there is one terminal.
       ImGui::SetCursorPos(ImVec2(0.0f, 0.0f));
 
-      // ReGIS graphics over the text, or the text over the graphics.
-      if (BC_GRAPHICS_ORDER.button_toggle_color(sdSysData, "Gfx\non top", "Text\non top",
-                                        GRAPHICS_ON_TOP,
-                                        RAS_RED, RAS_BLUE, sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON_TAB))
-      {
-        GRAPHICS_ON_TOP = !GRAPHICS_ON_TOP;
-      }
-
-      // One color, or the cells' own colors and attributes.
-      ImGui::SameLine();
-      if (BC_COLOR_MODE.button_toggle_color(sdSysData, "Color", "Mono",
-                                        COLOR_MODE,
-                                        RAS_RED, RAS_BLUE, sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON_TAB))
-      {
-        COLOR_MODE = !COLOR_MODE;
-      }
-
       // Corpo mode, and its theme color.  (rasfled sets these from its own panels; these two buttons are imterm's.)
-      ImGui::SameLine();
       if (BC_CORPO.button_toggle_color(sdSysData, "Corpo", "Normal",
                                         sdSysData.PANEL_CONTROL.COLOR_SELECT.void_color_v(),
                                         RAS_RED, RAS_BLUE, sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON_TAB))

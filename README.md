@@ -1,6 +1,6 @@
 # imterm
 
-**Alpha (0.1.0-alpha).**  It runs and is used daily by its author, but it is early: expect rough edges and missing features (see *Not done yet*).
+**Alpha (0.1.0-alpha).**  It runs, but it is early: expect rough edges and missing features (see *Not done yet*).
 
 A terminal emulator drawn with [Dear ImGui](https://github.com/ocornut/imgui).  One window, one terminal, one shell.
 
@@ -8,8 +8,7 @@ A terminal emulator drawn with [Dear ImGui](https://github.com/ocornut/imgui).  
   UTF-8, wide characters, 256-color and 24-bit color, the alternate screen, scrollback (mouse wheel, `Shift+PageUp`...), a resizable window.
 - **ReGIS vector graphics** (as the VT340 had): programs such as [vtweather](https://github.com/briefnotion/vtweather) and
   [vtshow](https://github.com/briefnotion/vtshow) draw maps and scenes with lines, in the window, over the text.
-- **Mono or Color:** one color by default (a deliberate design choice, see *Display*), or the cells' own colors, bold, italic, underline
-  and the rest, switched by the *Color* button on the console (or `IMTERM_COLOR=1`).
+- **Color:** the cells' own colors, bold, italic, underline and the rest.  **Corpo mode** shows only white, a theme color and black.
 - It started as the console of **rasfled2**, taken out on its own, and is meant to go back into rasfled when it is good.
   This is **generation 3**: vtmux's parser and screen, inside rasfled's widget structure.
 
@@ -26,12 +25,12 @@ Linux, a C++20 compiler, CMake, GLFW and OpenGL development files:
 
 (Cloned without `--recursive`?  `./m` fetches the Dear ImGui submodule itself.)
 
-The console font is DejaVu Sans Mono (bold and oblique too, for Color mode), with Noto Sans Symbols 2 and Noto Sans CJK (half-width
+The console font is DejaVu Sans Mono (bold and oblique too), with Noto Sans Symbols 2 and Noto Sans CJK (half-width
 katakana only) merged in, taken from `/usr/share/fonts/truetype/dejavu`, `.../truetype/noto` and `/usr/share/fonts/opentype/noto`
 (`sudo apt install fonts-dejavu-core fonts-noto-core fonts-noto-cjk`).  Missing fonts are skipped with a warning; at least DejaVu Sans Mono is
 needed for a good result, or ImGui's own font is used.
 
-Environment: `IMTERM_COLOR=1` starts in Color mode.  `IMTERM_PLATFORM=wayland` uses GLFW's Wayland backend (by default imterm asks for X11 /
+Environment: `IMTERM_CORPO=red` (or another color) starts in corpo mode.  `IMTERM_PLATFORM=wayland` uses GLFW's Wayland backend (by default imterm asks for X11 /
 XWayland: GLFW 3.4's Wayland backend crashes in `glfwTerminate` when the window closes).  `IMTERM_EXIT_AFTER_FRAMES=N` closes the window
 after N frames (for tests).
 
@@ -62,6 +61,13 @@ rasfled's ReGIS shapes (`REGIS_PLOT`) are kept.  The emulator is told with `set_
 - Clearing the whole screen or a reset clears the drawing.
 - DA1 names ReGIS (`CSI ? 1;2;3 c`) and `CSI 14/16/18 t` answer with rasfled's cell size (`plot_cell_size`: a screen of at most 800 x 480).
 
+## Stress test
+
+The build also makes `build/imterm_stress`, a load generator that stands on its own (the C++ library and POSIX only).  Run it inside the
+terminal: `./imterm_stress` runs six tests (every cell its own color, random 256 colors, attributes, scrolling, non-ASCII characters,
+ReGIS vectors) for 10 seconds each and reports frames and MB a second.  `--seconds N`, `--loop`, a list of test names, and `--fps N` for
+a fixed load when comparing CPU use.  The figures are how fast the terminal reads the data, not how many frames it draws.
+
 ## Build (by hand)
 
 `build/m` does this: `cmake -S source -B build && cmake --build build -j`.  Dear ImGui is the submodule `third_party/imgui` (pinned);
@@ -73,23 +79,23 @@ to build against another copy: `cmake -S source -B build -DIMGUI_DIR=/path/to/im
     tests/run.sh                  # imterm: terminal + widget + bash (set VTWEATHER_DIR to a built vtweather to add its map)
     engine/tests/run_tests.sh     # vtmux's engine tests, with the sanitizers (a few minutes)
 
-## Display: one color by default, the cells' own colors on request
+## Display
 
 ImGui's text calls draw one color per call, so rows are drawn with the draw list instead (`TERMINAL_SCREEN::draw_rows`): the terminal gives
 each row as cells (`TERMINAL::get_row`: character, colors, attributes), backgrounds are one rectangle per run of cells with the same
 background, letters are one `AddText` call per run of cells with the same style, placed by column (`column * cell width`).  Underline and
 strike are lines, non-block cursors are rectangles.  A wide character ends its run.
 
-**One function decides colors:** `resolve_cell_style` in `source/cell_colors.h` takes a cell and a mode and returns the colors and
-attributes to draw with.  Anything to be done with colors (a theme, a limited palette, tinting) goes there, not in the widget.
+**One function decides colors:** `resolve_cell_style` in `source/cell_colors.h` takes a cell and returns the colors and attributes to draw
+with (corpo mode is laid over it by `resolve_cell_style_corpo`).  Anything to be done with colors (a theme, a limited palette, tinting)
+goes there, not in the widget.
 
-- **Mono** (the default, as rasfled's console): one color; a reverse or background cell is the text color with black letters.
-- **Color** (the *Color* button on the console, or `IMTERM_COLOR=1` at start): 16/256/24-bit colors, bold (bright first eight colors and
-  the bold font), dim, italic (the oblique font), underline, strike, blink, reverse.  Bold and italic fonts are DejaVu Sans Mono Bold and
-  Oblique from the same directory as the plain one; if missing, the plain font is used.
+Cells are drawn with their own attributes: 16/256/24-bit colors, bold (bright first eight colors and the bold font), dim, italic (the
+oblique font), underline, strike, blink, reverse.  Bold and italic fonts are DejaVu Sans Mono Bold and Oblique from the same directory as
+the plain one; if missing, the plain font is used.
 
 Not done: a per-pixel treatment (dithering, palette limits, scanlines) would need the text-to-bitmap approach; `resolve_cell_style` would
-be shared by it.  Not checked in a real window yet, only by the headless tests (which look at the colors of the draw data).
+be shared by it.
 
 ## Corpo mode
 
@@ -106,9 +112,7 @@ the frame time is set once per main loop.
 ## ReGIS colours and layers
 
 ReGIS shapes keep the colour register they were drawn in (`W(I..)`, number or letter); the colour map (`S(M..)`, HLS, RGB or a letter,
-a VT340's sixteen to start with) is kept when the drawing is cleared and reset on a terminal reset.  Mono draws every line white, Color
-draws the register's colour.  Layers, bottom to top: cell backgrounds, ReGIS lines, letters.  With *Gfx on top* the lines come after
-the letters and the area is first filled black, as a real ReGIS screen is.
+a VT340's sixteen to start with) is kept when the drawing is cleared and reset on a terminal reset.  A line is drawn in its register's colour.  Layers, bottom to top: cell backgrounds, ReGIS lines, letters.
 
 ## ReGIS and the size of the window
 

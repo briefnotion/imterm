@@ -122,7 +122,7 @@ int main()
     check(text.find("\nred") != std::string::npos && text.find("\n[31m") == std::string::npos && text.find("\n\033") == std::string::npos, "colour escape sequence is taken in, not printed");
   }
 
-  // Colors.  One color is the default, as rasfled's console: a red letter is drawn in the text color.  The Color switch shows the cells' own.
+  // Colors: cells are drawn in their own.
   type("clear; printf '\\033[31mRED\\033[0m \\033[44mBLUE\\033[0m \\033[7mREV\\033[0m \\033[1;32mBOLD\\033[0m\\n'");
   press(ImGuiKey_Enter);
   frames(40);
@@ -130,18 +130,12 @@ int main()
     const std::string text = screen_text();       // (the reverse and background cells are in the second layer of each row)
     check(text.find("RED") != std::string::npos && text.find("BLUE") != std::string::npos && text.find("REV") != std::string::npos &&
           text.find("BOLD") != std::string::npos, "the colored words are on the screen");
-    check(!drew_color(palette_color(1)), "mono: a red letter is not drawn red");
-    check(!drew_color(palette_color(4)), "mono: a blue background is not drawn blue");
-    check(drew_color(IM_COL32(0, 0, 0, 255)), "mono: reverse and background cells have black letters");
-    SCREEN.set_color_mode(true);
     frames(3);
     check(drew_color(palette_color(1)), "color: a red letter is drawn red");
     check(drew_color(palette_color(4)), "color: a blue background is drawn blue");
     check(drew_color(palette_color(10)), "color: bold green is the bright green");
     check(drew_color(IM_COL32(0, 0, 0, 255)), "color: reverse cells have black letters");
-    SCREEN.set_color_mode(false);
     frames(3);
-    check(!drew_color(palette_color(1)), "mono again after switching back");
     type("clear");
     press(ImGuiKey_Enter);
     frames(30);
@@ -313,6 +307,70 @@ int main()
     check(SD.TERMINAL_THREAD.PLOT.visible() == 0, "clearing the screen takes the ReGIS drawing away");
   }
 
+  // Keys with modifiers reach the shell the way xterm sends them (vtmux switches consoles on Alt-Left and Alt-Right).
+  type("clear");
+  press(ImGuiKey_Enter);
+  frames(20);
+  type("cat -v");
+  press(ImGuiKey_Enter);
+  frames(20);
+  {
+    ImGuiIO &io = ImGui::GetIO();
+    auto chord = [&](ImGuiKey modifier, ImGuiKey held, ImGuiKey key)
+    {
+      io.AddKeyEvent(modifier, true);
+      io.AddKeyEvent(held, true);
+      frames(1);
+      press(key);
+      io.AddKeyEvent(held, false);
+      io.AddKeyEvent(modifier, false);
+      frames(3);
+    };
+    chord(ImGuiMod_Alt, ImGuiKey_LeftAlt, ImGuiKey_LeftArrow);
+    chord(ImGuiMod_Alt, ImGuiKey_LeftAlt, ImGuiKey_RightArrow);
+    chord(ImGuiMod_Ctrl, ImGuiKey_LeftCtrl, ImGuiKey_UpArrow);
+    chord(ImGuiMod_Alt, ImGuiKey_LeftAlt, ImGuiKey_B);
+    frames(10);
+    const std::string text = screen_text();
+    check(text.find("^[[1;3D") != std::string::npos, "Alt-Left is sent as ESC [ 1 ; 3 D");
+    check(text.find("^[[1;3C") != std::string::npos, "Alt-Right is sent as ESC [ 1 ; 3 C");
+    check(text.find("^[[1;5A") != std::string::npos, "Ctrl-Up is sent as ESC [ 1 ; 5 A");
+    check(text.find("^[b") != std::string::npos, "Alt-B is sent as ESC b");
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);
+    io.AddKeyEvent(ImGuiKey_LeftCtrl, true);
+    frames(1);
+    press(ImGuiKey_D);                               // Ctrl-D on an empty line ends cat
+    io.AddKeyEvent(ImGuiKey_LeftCtrl, false);
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    frames(3);
+    press(ImGuiKey_Enter);
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);
+    io.AddKeyEvent(ImGuiKey_LeftCtrl, true);
+    frames(1);
+    press(ImGuiKey_C);
+    io.AddKeyEvent(ImGuiKey_LeftCtrl, false);
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    frames(10);
+  }
+
+  // The stress program (if it is built) runs to its report inside the terminal, so the terminal answered it.
+  if (access((std::string(IMTERM_BUILD_DIR) + "/imterm_stress").c_str(), X_OK) == 0)
+  {
+    type("clear; " + std::string(IMTERM_BUILD_DIR) + "/imterm_stress --seconds 0.5");
+    press(ImGuiKey_Enter);
+    for (int i = 0; i < 600 && screen_text().find("400 ReGIS vectors per frame") == std::string::npos; i++)
+    {
+      frames(1, 20);
+    }
+    const std::string text = screen_text();
+    check(text.find("400 ReGIS vectors per frame") != std::string::npos, "the stress program runs every test and reports");
+    check(text.find("did not answer") == std::string::npos, "the terminal answered the stress program");
+    printf("%s\n", text.substr(text.find("imterm_stress,") == std::string::npos ? 0 : text.find("imterm_stress,"), 700).c_str());
+    type("clear");
+    press(ImGuiKey_Enter);
+    frames(20);
+  }
+
   // Corpo mode: cells' colors go onto black - theme - grey - white; the change fades.
   {
     CORPO_PALETTE palette;                           // theme red, white white, all the way over
@@ -326,7 +384,7 @@ int main()
     cell.CH = U'x';
     cell.FG = vtmux::Color{vtmux::Color::Indexed, 15, 0, 0};
     cell.BG = vtmux::Color{vtmux::Color::Indexed, 11, 0, 0};
-    const CELL_STYLE style = resolve_cell_style_corpo(cell, CELL_COLOR_MODE::COLOR, IM_COL32(255, 255, 255, 255), true, palette);
+    const CELL_STYLE style = resolve_cell_style_corpo(cell, IM_COL32(255, 255, 255, 255), true, palette);
     check(corpo_level(style.BG) - corpo_level(style.FG) > 0.5f, "corpo: a letter too close to its background is moved away");
   }
 
@@ -336,7 +394,6 @@ int main()
   {
     COLOR_COMBOS &colors = SD.PANEL_CONTROL.COLOR_SELECT;
     colors.set_neo_duration(300.0f);
-    SCREEN.set_color_mode(true);
     frames(3);
     check(drew_color(palette_color(2)), "before corpo: green is drawn green");
     colors.void_color_v_set(SD.PROGRAM_TIME.current_frame_time(), true);
@@ -350,24 +407,19 @@ int main()
     frames(60);
     frames(70);
     check(drew_color(palette_color(2)), "after corpo: green is green again");
-    SCREEN.set_color_mode(false);
     type("clear");
     press(ImGuiKey_Enter);
     frames(30);
   }
 
-  // ReGIS colours: the colour map (S(M..)) and the colour of a line (W(I..)).  Mono draws every line white; Color draws the register's colour.
+  // ReGIS colours: the colour map (S(M..)) and the colour of a line (W(I..)).  A line is drawn in its register's colour.
   type("clear; printf '\\033Pp S(M1(R100G0B0)) W(I1) P[0,300] V[400,300] \\033\\\\'");
   press(ImGuiKey_Enter);
   frames(40);
   {
-    SCREEN.set_color_mode(false);
     frames(3);
-    check(!drew_color(IM_COL32(255, 0, 0, 255)), "mono: a ReGIS line is not drawn in its register's color");
-    SCREEN.set_color_mode(true);
     frames(3);
     check(drew_color(IM_COL32(255, 0, 0, 255)), "color: a ReGIS line is drawn in its register's color");
-    SCREEN.set_color_mode(false);
     type("clear");
     press(ImGuiKey_Enter);
     frames(30);
