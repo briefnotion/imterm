@@ -54,7 +54,7 @@ struct SCREEN_DEFAULTS_STATE
 {
   ImGuiWindowFlags flags_c = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                              ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar;
-  ImVec2 SIZE_BUTTON_TAB = ImVec2(66.0f, 43.0f);    // (Narrower than rasfled's: nine tabs, Corpo and Theme fit the window.)
+  ImVec2 SIZE_BUTTON_TAB = ImVec2(62.0f, 43.0f);    // (Narrower than rasfled's: nine tabs, Paste, Corpo and Theme fit the window.)
 };
 
 // rasfled's message screen.  imterm has none: its messages go to stderr.

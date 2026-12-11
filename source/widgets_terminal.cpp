@@ -150,6 +150,34 @@ void TERMINAL_SCREEN::draw_rows(system_data &sdSysData, TERMINAL &Term, ImVec2 O
     const float y = Origin.y + (float)row * Cell_H;
 
     row_styles.resize((size_t)cols);
+
+    // The selected cells are shown the other way round.
+    if (SELECT_TERM == &Term)
+    {
+      TEXT_PLACE first;
+      TEXT_PLACE last;
+      selection_range(first, last);
+      const uint64_t line = Term.view_first_line() + (uint64_t)row;
+      if (line >= first.LINE && line <= last.LINE)
+      {
+        int from = line == first.LINE ? first.COL : 0;
+        int to = line == last.LINE ? std::min(last.COL, cols - 1) : cols - 1;
+        std::vector<TERMINAL_CELL> &cells = ALL_CELLS[(size_t)row];
+        if (from > 0 && from < cols && (cells[(size_t)from].ATTRS & vtmux::ATTR_WIDE_TAIL))
+        {
+          from--;                                     // (a wide character is selected whole)
+        }
+        if (to >= 0 && to + 1 < cols && (cells[(size_t)(to + 1)].ATTRS & vtmux::ATTR_WIDE_TAIL))
+        {
+          to++;
+        }
+        for (int col = from; col <= to; col++)
+        {
+          cells[(size_t)col].REVERSE = !cells[(size_t)col].REVERSE;
+        }
+      }
+    }
+
     for (int col = 0; col < cols; col++)
     {
       row_styles[(size_t)col] = resolve_cell_style_corpo(row_cells[(size_t)col], own_text_color, CURSOR_ON && SLIDING == false, corpo);
@@ -362,7 +390,12 @@ void TERMINAL_SCREEN::keyboard_terminal(system_data &sdSysData, TERMINAL &Term)
           }
         }
 
-        if (scroll_io.MouseWheel != 0.0f && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows))
+        bool program_takes_wheel = false;
+        {
+          const std::unique_lock<std::mutex> lock = Term.lock_screen();
+          program_takes_wheel = Term.mouse_tracking() != 0 && Term.view_offset() == 0 && scroll_io.KeyShift == false;
+        }
+        if (scroll_io.MouseWheel != 0.0f && program_takes_wheel == false && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows))
         {
           Term.scroll_view((int)std::lround(scroll_io.MouseWheel * 3.0f));
         }
@@ -384,8 +417,22 @@ void TERMINAL_SCREEN::keyboard_terminal(system_data &sdSysData, TERMINAL &Term)
       // Alt and Left or Right change consoles (see display()), and are not sent to the shell.
       const bool console_keys = ImGui::GetIO().KeyAlt && ImGui::GetIO().KeyCtrl == false && ImGui::GetIO().KeyShift == false;
 
+      // Copy and paste: these are not sent to the shell.
+      const bool ctrl = ImGui::GetIO().KeyCtrl;
+      const bool shift = ImGui::GetIO().KeyShift;
+      if ((ctrl && shift && ImGui::IsKeyPressed(ImGuiKey_C, false)) || (ctrl && shift == false && ImGui::IsKeyPressed(ImGuiKey_Insert, false)))
+      {
+        if (SELECT_TERM == &Term && SELECT_TEXT.empty() == false)
+        {
+          ImGui::SetClipboardText(SELECT_TEXT.c_str());
+        }
+      }
+      else if ((ctrl && shift && ImGui::IsKeyPressed(ImGuiKey_V, false)) || (ctrl == false && shift && ImGui::IsKeyPressed(ImGuiKey_Insert, false)))
+      {
+        paste_clipboard(Term);
+      }
       // --- Arrow Keys for Navigation (Prioritized 1) ---
-      if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true))
+      else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true))
       {
         command_to_send = up_seq;
       }
@@ -434,7 +481,7 @@ void TERMINAL_SCREEN::keyboard_terminal(system_data &sdSysData, TERMINAL &Term)
         command_to_send = "\x1B[1~";
       }
       // Insert: ESC [ 2 ~
-      else if (ImGui::IsKeyPressed(ImGuiKey_Insert, false))
+      else if (ImGui::IsKeyPressed(ImGuiKey_Insert, false) && ctrl == false && shift == false)
       {
         command_to_send = "\x1B[2~";
       }
@@ -465,7 +512,7 @@ void TERMINAL_SCREEN::keyboard_terminal(system_data &sdSysData, TERMINAL &Term)
         // Loop over all possible named keys
         for (int i = ImGuiKey_A; i <= ImGuiKey_Z; i++)
         {
-          if (ImGui::IsKeyPressed((ImGuiKey)i, true))
+          if (ImGui::IsKeyPressed((ImGuiKey)i, true) && (shift == false || (i != ImGuiKey_C && i != ImGuiKey_V)))
           {
             // Calculate the corresponding ASCII control code:
             // ASCII_Key_Value - ASCII_A + 1
@@ -526,6 +573,7 @@ void TERMINAL_SCREEN::keyboard_terminal(system_data &sdSysData, TERMINAL &Term)
       // --- Send Command ---
       if (!command_to_send.empty())
       {
+        clear_selection();
         Term.send_command(command_to_send);
         ImGui::SetKeyboardFocusHere();
       }
@@ -543,6 +591,7 @@ void TERMINAL_SCREEN::keyboard_terminal(system_data &sdSysData, TERMINAL &Term)
           terminal_append_utf8(char_to_send, (char32_t)c);
           if (char_to_send.empty() == false)
           {
+            clear_selection();
             Term.send_command(char_to_send);
           }
         }
@@ -611,6 +660,12 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
         //  9.31 pixels wide, would be measured as 10.  A whole line is measured and divided, so
         //  the rounding is lost in it.  Otherwise the graphics are wider than the text.)
         const float cell_width = ImGui::CalcTextSize(std::string(100, 'M').c_str()).x / 100.0f;
+
+        if (SLIDING == false)
+        {
+          TEXT_ORIGIN = text_screen_position;           // (for the mouse; while sliding, it is not used)
+          TEXT_CELL = ImVec2(cell_width, font_height);
+        }
 
         // (The terminal was told the size of a cell, and the grid was fitted to the window, above.)
         const int term_rows = Term.rows();
@@ -712,6 +767,439 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
 
 }
 
+// A mouse report as xterm makes them.  Button: 0 left, 1 middle, 2 right, 3 none (movement), 64 and 65 the wheel.  Col, Row from 0.
+//  Empty if the old form (without mode 1006) cannot say where.
+static std::string mouse_report(int Button, int Col, int Row, bool Release, bool Motion, int Modifiers, bool Extended)
+{
+  const int code = Button + Modifiers + (Motion ? 32 : 0);
+
+  if (Extended)
+  {
+    return "\x1B[<" + std::to_string(code) + ";" + std::to_string(Col + 1) + ";" + std::to_string(Row + 1) + (Release ? "m" : "M");
+  }
+  if (Col > 222 || Row > 222)
+  {
+    return std::string();
+  }
+  const int old_code = Release ? 3 + Modifiers : code;      // (the old form does not say which button was let go)
+  return std::string("\x1B[M") + (char)(32 + old_code) + (char)(33 + Col) + (char)(33 + Row);
+}
+
+void TERMINAL_SCREEN::show_buttons(system_data &sdSysData)
+{
+  if (SHOW_BUTTONS == false)
+  {
+    SHOW_BUTTONS = true;
+    SHOW_BUTTONS_TIMER.set(sdSysData.PROGRAM_TIME.current_frame_time(), 30000);
+  }
+}
+
+void TERMINAL_SCREEN::long_press(system_data &sdSysData)
+{
+  show_buttons(sdSysData);
+}
+
+void TERMINAL_SCREEN::swipe(system_data &sdSysData, POINTER_GESTURE::DIRECTION Way)
+{
+  // To be defined.
+  (void)sdSysData;
+  (void)Way;
+}
+
+void TERMINAL_SCREEN::selection_range(TEXT_PLACE &First, TEXT_PLACE &Last) const
+{
+  const bool backwards = SELECT_HEAD.LINE < SELECT_ANCHOR.LINE ||
+                         (SELECT_HEAD.LINE == SELECT_ANCHOR.LINE && SELECT_HEAD.COL < SELECT_ANCHOR.COL);
+  First = backwards ? SELECT_HEAD : SELECT_ANCHOR;
+  Last = backwards ? SELECT_ANCHOR : SELECT_HEAD;
+}
+
+std::string TERMINAL_SCREEN::selected_text(TERMINAL &Term)
+{
+  TEXT_PLACE first;
+  TEXT_PLACE last;
+  selection_range(first, last);
+
+  std::string text;
+  std::u32string chars;
+  bool wrapped = false;
+  const std::unique_lock<std::mutex> lock = Term.lock_screen();
+  for (uint64_t line = first.LINE; line <= last.LINE; line++)
+  {
+    if (Term.read_line(line, chars, wrapped) == false)
+    {
+      continue;
+    }
+    const int width = (int)chars.size();
+    int from = line == first.LINE ? first.COL : 0;
+    const int to = line == last.LINE ? std::min(last.COL, width - 1) : width - 1;
+    if (from > 0 && from < width && chars[(size_t)from] == 0)
+    {
+      from--;
+    }
+
+    std::string part;
+    for (int col = from; col <= to; col++)
+    {
+      if (chars[(size_t)col] != 0)
+      {
+        terminal_append_utf8(part, chars[(size_t)col]);
+      }
+    }
+
+    // The blank rest of a line is not part of it, unless the line runs on into the next.
+    bool nothing_after = true;
+    for (int col = to + 1; col < width; col++)
+    {
+      nothing_after = nothing_after && (chars[(size_t)col] == U' ' || chars[(size_t)col] == 0);
+    }
+    if (wrapped == false && nothing_after)
+    {
+      part.erase(part.find_last_not_of(' ') + 1);
+    }
+
+    text += part;
+    if (line != last.LINE && wrapped == false)
+    {
+      text += '\n';
+    }
+  }
+  return text;
+}
+
+void TERMINAL_SCREEN::select_word_or_line(TERMINAL &Term, TEXT_PLACE At, bool Whole_Line)
+{
+  // A word is what runs between spaces, brackets, quotes and the like: a path or a web address is one word.
+  const std::u32string between = U" \"'`()[]{}<>|,;";
+  auto in_word = [&](char32_t Ch) { return between.find(Ch) == std::u32string::npos && (Ch < 0x2500 || Ch > 0x259F); };
+
+  TEXT_PLACE first = At;
+  TEXT_PLACE last = At;
+  {
+    const std::unique_lock<std::mutex> lock = Term.lock_screen();
+    std::u32string chars;
+    std::u32string other;
+    bool wrapped = false;
+    bool other_wrapped = false;
+    if (Term.read_line(At.LINE, chars, wrapped) == false || At.COL >= (int)chars.size())
+    {
+      return;
+    }
+    if (Whole_Line)
+    {
+      // The line as it was written: with the rows it ran on into, and from.
+      while (first.LINE > 0 && Term.read_line(first.LINE - 1, other, other_wrapped) && other_wrapped)
+      {
+        first.LINE--;
+      }
+      while (Term.read_line(last.LINE, other, other_wrapped) && other_wrapped)
+      {
+        last.LINE++;
+      }
+      first.COL = 0;
+      last.COL = Term.cols() - 1;
+    }
+    else
+    {
+      if (chars[(size_t)At.COL] != 0 && in_word(chars[(size_t)At.COL]) == false)
+      {
+        return;
+      }
+      // Back, and then on, over the word (and over the edge of the screen where the line runs on).
+      std::u32string line = chars;
+      while (true)
+      {
+        TEXT_PLACE before = first;
+        std::u32string before_line = line;
+        if (before.COL > 0)
+        {
+          before.COL--;
+        }
+        else if (before.LINE > 0 && Term.read_line(before.LINE - 1, before_line, other_wrapped) && other_wrapped && before_line.empty() == false)
+        {
+          before.LINE--;
+          before.COL = (int)before_line.size() - 1;
+        }
+        else
+        {
+          break;
+        }
+        if (before_line[(size_t)before.COL] != 0 && in_word(before_line[(size_t)before.COL]) == false)
+        {
+          break;
+        }
+        first = before;
+        line = before_line;
+      }
+      line = chars;
+      bool line_wrapped = wrapped;
+      while (true)
+      {
+        TEXT_PLACE after = last;
+        std::u32string after_line = line;
+        bool after_wrapped = line_wrapped;
+        if (after.COL + 1 < (int)line.size())
+        {
+          after.COL++;
+        }
+        else if (line_wrapped && Term.read_line(after.LINE + 1, after_line, after_wrapped) && after_line.empty() == false)
+        {
+          after.LINE++;
+          after.COL = 0;
+        }
+        else
+        {
+          break;
+        }
+        if (after_line[(size_t)after.COL] != 0 && in_word(after_line[(size_t)after.COL]) == false)
+        {
+          break;
+        }
+        last = after;
+        line = after_line;
+        line_wrapped = after_wrapped;
+      }
+    }
+  }
+
+  SELECT_TERM = &Term;
+  SELECT_ANCHOR = first;
+  SELECT_HEAD = last;
+  copy_selection(Term);
+}
+
+void TERMINAL_SCREEN::copy_selection(TERMINAL &Term)
+{
+  SELECT_TEXT = selected_text(Term);
+  if (SELECT_TEXT.find_first_not_of(" \n") == std::string::npos)
+  {
+    clear_selection();                              // (nothing there: the clipboard keeps what it had)
+    return;
+  }
+  ImGui::SetClipboardText(SELECT_TEXT.c_str());
+}
+
+void TERMINAL_SCREEN::clear_selection()
+{
+  SELECT_TERM = nullptr;
+  SELECTING = false;
+  SELECT_TEXT.clear();
+}
+
+void TERMINAL_SCREEN::paste_clipboard(TERMINAL &Term)
+{
+  const char *text = ImGui::GetClipboardText();
+  if (text != nullptr && text[0] != '\0')
+  {
+    clear_selection();
+    Term.paste(text);
+  }
+}
+
+void TERMINAL_SCREEN::pointer_terminal(system_data &sdSysData, TERMINAL *Term, bool Hovered, bool Active)
+{
+  const ImGuiIO &io = ImGui::GetIO();
+  const unsigned long time = sdSysData.PROGRAM_TIME.current_frame_time();
+  const int modifiers = (io.KeyAlt ? 8 : 0) + (io.KeyCtrl ? 16 : 0);     // (Shift is not passed on: it keeps the mouse here)
+
+  // What the program on the screen wants of the mouse.  Nothing while sliding, or while looking back through the scrollback.
+  int tracking = 0;
+  bool extended = false;
+  int rows = 0;
+  int cols = 0;
+  if (Term != nullptr && SLIDING == false)
+  {
+    const std::unique_lock<std::mutex> lock = Term->lock_screen();
+    tracking = Term->view_offset() == 0 ? Term->mouse_tracking() : 0;
+    extended = Term->mouse_sgr();
+    rows = Term->rows();
+    cols = Term->cols();
+  }
+  const bool to_program = tracking != 0 && io.KeyShift == false && TEXT_CELL.x > 0.0f && TEXT_CELL.y > 0.0f;
+
+  auto column = [&](float X) { return std::max(0, std::min(cols - 1, (int)std::floor((X - TEXT_ORIGIN.x) / TEXT_CELL.x))); };
+  auto line = [&](float Y) { return std::max(0, std::min(rows - 1, (int)std::floor((Y - TEXT_ORIGIN.y) / TEXT_CELL.y))); };
+
+  auto send = [&](int Button, float X, float Y, bool Release, bool Motion)
+  {
+    PROGRAM_COL = column(X);
+    PROGRAM_ROW = line(Y);
+    const std::string report = mouse_report(Button, PROGRAM_COL, PROGRAM_ROW, Release, Motion, modifiers, extended);
+    if (report.empty() == false)
+    {
+      Term->send_command(report);
+    }
+  };
+  auto press = [&](int Button, float X, float Y)
+  {
+    send(Button, X, Y, false, false);
+    PROGRAM_HAS = Term;
+    PROGRAM_BUTTON = Button;
+  };
+  auto release = [&](float X, float Y)
+  {
+    if (PROGRAM_HAS == Term && Term != nullptr && tracking != 0 && tracking != 9)      // (mode 9 hears of presses only)
+    {
+      send(PROGRAM_BUTTON, X, Y, true, false);
+    }
+    PROGRAM_HAS = nullptr;
+  };
+  auto drag = [&](float X, float Y)
+  {
+    if (PROGRAM_HAS == Term && tracking >= 1002 && (column(X) != PROGRAM_COL || line(Y) != PROGRAM_ROW))
+    {
+      send(PROGRAM_BUTTON, X, Y, false, true);
+    }
+  };
+
+  auto place = [&](float X, float Y)
+  {
+    const std::unique_lock<std::mutex> lock = Term->lock_screen();
+    return TEXT_PLACE{Term->view_first_line() + (uint64_t)line(Y), column(X)};
+  };
+  const bool can_select = Term != nullptr && SLIDING == false && rows > 0 && cols > 0 && TEXT_CELL.x > 0.0f && TEXT_CELL.y > 0.0f;
+
+  // A selection belongs to the console on the screen, and to what it says there.
+  if (SELECT_TERM != nullptr && (SELECT_TERM != Term || (SELECTING == false && selected_text(*Term) != SELECT_TEXT)))
+  {
+    clear_selection();
+  }
+
+  // The left button, and a finger.
+  POINTER_EVENTS.clear();
+  POINTER.update(time, Active && ImGui::IsMouseDown(ImGuiMouseButton_Left), io.MousePos.x, io.MousePos.y, POINTER_EVENTS);
+
+  for (const POINTER_GESTURE::EVENT &event : POINTER_EVENTS)
+  {
+    switch (event.WHAT)
+    {
+      case POINTER_GESTURE::KIND::TAP:
+        if (to_program)
+        {
+          press(0, event.X, event.Y);
+          release(event.X, event.Y);
+        }
+        else
+        {
+          // One tap, two (a word) or three (a line).
+          const bool again = TAPS > 0 && TAPS < 3 && time - LAST_TAP_TIME <= DOUBLE_TAP_MS &&
+                             std::fabs(event.X - LAST_TAP.x) < 20.0f && std::fabs(event.Y - LAST_TAP.y) < 20.0f;
+          TAPS = again ? TAPS + 1 : 1;
+          LAST_TAP_TIME = time;
+          LAST_TAP = ImVec2(event.X, event.Y);
+          clear_selection();
+          BUTTONS_DUE = TAPS == 1;
+          if (TAPS > 1 && can_select)
+          {
+            select_word_or_line(*Term, place(event.X, event.Y), TAPS == 3);
+          }
+        }
+        break;
+      case POINTER_GESTURE::KIND::LONG_PRESS:
+        long_press(sdSysData);
+        break;
+      case POINTER_GESTURE::KIND::SWIPE:
+        swipe(sdSysData, event.WAY);
+        break;
+      case POINTER_GESTURE::KIND::DRAG_BEGIN:
+        if (to_program)
+        {
+          clear_selection();
+          press(0, event.X, event.Y);
+        }
+        else if (can_select)
+        {
+          clear_selection();
+          SELECT_TERM = Term;
+          SELECT_ANCHOR = SELECT_HEAD = place(event.X, event.Y);
+          SELECTING = true;
+        }
+        break;
+      case POINTER_GESTURE::KIND::DRAG_MOVE:
+        drag(event.X, event.Y);
+        break;
+      case POINTER_GESTURE::KIND::DRAG_END:
+        drag(event.X, event.Y);
+        release(event.X, event.Y);
+        if (SELECTING && can_select)
+        {
+          SELECT_HEAD = place(event.X, event.Y);
+          SELECTING = false;
+          copy_selection(*Term);
+        }
+        break;
+    }
+  }
+
+  // While selecting: the far end follows the pointer, and above or below the text the view moves through the scrollback.
+  if (SELECTING && can_select)
+  {
+    const int way = io.MousePos.y < TEXT_ORIGIN.y ? 1 : (io.MousePos.y > TEXT_ORIGIN.y + TEXT_CELL.y * (float)rows ? -1 : 0);
+    if (way != 0 && time - LAST_SCROLL_TIME >= 50)
+    {
+      LAST_SCROLL_TIME = time;
+      Term->scroll_view(way);
+    }
+    SELECT_HEAD = place(io.MousePos.x, io.MousePos.y);
+  }
+
+  // The buttons a tap asked for.
+  if (BUTTONS_DUE && time - LAST_TAP_TIME > DOUBLE_TAP_MS)
+  {
+    BUTTONS_DUE = false;
+    show_buttons(sdSysData);
+  }
+
+  // The middle button pastes.
+  if (to_program == false && Term != nullptr && Hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Middle))
+  {
+    paste_clipboard(*Term);
+  }
+
+  if (to_program == false)
+  {
+    return;
+  }
+
+  // The middle and right buttons have no gestures: they go as they are.
+  for (int button = ImGuiMouseButton_Right; button <= ImGuiMouseButton_Middle; button++)
+  {
+    const int code = button == ImGuiMouseButton_Right ? 2 : 1;
+    if (Hovered && ImGui::IsMouseClicked(button))
+    {
+      press(code, io.MousePos.x, io.MousePos.y);
+    }
+    else if (PROGRAM_HAS == Term && PROGRAM_BUTTON == code)
+    {
+      if (ImGui::IsMouseDown(button))
+      {
+        drag(io.MousePos.x, io.MousePos.y);
+      }
+      else
+      {
+        release(io.MousePos.x, io.MousePos.y);
+      }
+    }
+  }
+
+  // The wheel, a report a notch.
+  if (Hovered && io.MouseWheel != 0.0f)
+  {
+    const int notches = std::max(1, std::min(5, (int)std::lround(std::fabs(io.MouseWheel))));
+    for (int i = 0; i < notches; i++)
+    {
+      send(io.MouseWheel > 0.0f ? 64 : 65, io.MousePos.x, io.MousePos.y, false, false);
+    }
+  }
+
+  // Movement with no button held, for programs that want all of it.
+  if (tracking == 1003 && Hovered && ImGui::IsAnyMouseDown() == false &&
+      (column(io.MousePos.x) != PROGRAM_COL || line(io.MousePos.y) != PROGRAM_ROW))
+  {
+    send(3, io.MousePos.x, io.MousePos.y, false, true);
+  }
+}
+
 float TERMINAL_SCREEN::slide_place(system_data &sdSysData)
 {
   // vtmux's times: one console takes SLIDE_STEP_MS; several take longer, up to twice that; the rest of a step less, down to 0.3 of it.
@@ -765,22 +1253,16 @@ void TERMINAL_SCREEN::display(system_data &sdSysData)
                   sdSysData.SCREEN_DEFAULTS.flags_c);
 
   {
-    // Under everything: a click shows the buttons.  (The console panels take no mouse, so the click reaches this.)
+    // Under everything, for the mouse and the finger.  (The console panels take no mouse, so it all reaches this.)
     ImGui::SetCursorPos(ImVec2(0,0));
-    if (SHOW_BUTTONS == false)
+    ImGui::InvisibleButton("Console Pointer", ImVec2(working_area.z, working_area.w),
+                           ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
+    const bool pointer_hovered = ImGui::IsItemHovered();
+    const bool pointer_active = ImGui::IsItemActive();
+
+    if (SHOW_BUTTONS && SHOW_BUTTONS_TIMER.is_ready(sdSysData.PROGRAM_TIME.current_frame_time()))
     {
-      if (ImGui::InvisibleButton("Hide Buttons", ImVec2(working_area.z, working_area.w)))
-      {
-        SHOW_BUTTONS = true;
-        SHOW_BUTTONS_TIMER.set(sdSysData.PROGRAM_TIME.current_frame_time(), 30000);
-      }
-    }
-    else
-    {
-      if (SHOW_BUTTONS_TIMER.is_ready(sdSysData.PROGRAM_TIME.current_frame_time()))
-      {
-        SHOW_BUTTONS = false;
-      }
+      SHOW_BUTTONS = false;
     }
 
     // A console panel fills the room, with a border; what is in it stands in from the border by the window padding.
@@ -832,6 +1314,17 @@ void TERMINAL_SCREEN::display(system_data &sdSysData)
       ImGui::PopStyleColor();
     }
 
+    for (auto &console : sdSysData.TERMINAL_THREADS)
+    {
+      std::string copied;
+      if (console->take_clipboard(copied))
+      {
+        ImGui::SetClipboardText(copied.c_str());
+      }
+    }
+
+    pointer_terminal(sdSysData, count > 0 ? sdSysData.TERMINAL_THREADS[selected].get() : nullptr, pointer_hovered, pointer_active);
+
     // The buttons are in a panel of their own, over the consoles, ReGIS graphics included.
     if (SHOW_BUTTONS)
     {
@@ -873,6 +1366,14 @@ void TERMINAL_SCREEN::display(system_data &sdSysData)
           sdSysData.TERMINAL_THREADS.push_back(std::move(new_terminal_ptr));
           sdSysData.PANEL_CONTROL.PANELS.TERMINAL_SELECTED = sdSysData.TERMINAL_THREADS.size() - 1;
         }
+      }
+
+      ImGui::SameLine();
+      if (BC_PASTE.button_toggle_color(sdSysData, "Paste", "Paste", false, RAS_RED, RAS_BLUE, sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON_TAB) &&
+          sdSysData.TERMINAL_THREADS.size() > 0)
+      {
+        const int chosen = std::max(0, std::min((int)sdSysData.PANEL_CONTROL.PANELS.TERMINAL_SELECTED, (int)sdSysData.TERMINAL_THREADS.size() - 1));
+        paste_clipboard(*sdSysData.TERMINAL_THREADS[chosen]);
       }
 
 #ifdef TERMINAL_THEME_BUTTONS

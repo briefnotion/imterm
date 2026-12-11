@@ -240,6 +240,7 @@ void Emulator::put_char(char32_t cp) {
     if (w == 2 && cols_ < 2) return;
     const bool wraps = auto_wrap_ && !vt52_;
     if (wrap_pending_ && wraps) {
+        at(cursor_.row, cols_ - 1).attrs |= ATTR_WRAPPED;        // imterm
         cursor_.col = 0;
         linefeed();
     }
@@ -247,6 +248,7 @@ void Emulator::put_char(char32_t cp) {
     if (w == 2 && cursor_.col == cols_ - 1) {                    // it does not fit in what is left of the line
         if (!wraps) return;
         erase_cells(cursor_.row, cursor_.col, cols_);
+        at(cursor_.row, cols_ - 1).attrs |= ATTR_WRAPPED;        // imterm
         cursor_.col = 0;
         linefeed();
     }

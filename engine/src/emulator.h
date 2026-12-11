@@ -51,6 +51,7 @@ enum Attr : uint16_t {
     ATTR_HIDDEN = 64, ATTR_STRIKE = 128,
     ATTR_WIDE = 256,                           // the first cell of a character that takes two
     ATTR_WIDE_TAIL = 512,                      // the second: it holds no character of its own
+    ATTR_WRAPPED = 1024,                       // imterm: on a row's last cell: the line ran on into the next row (for copying)
 };
 
 struct Cell {

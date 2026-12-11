@@ -143,6 +143,9 @@ class TERMINAL : private vtmux::EmulatorListener
   //  that sleeps while nothing happens uses it to wake up.  nullptr: nobody is told.  (Setting it waits for a call in progress.)
   void set_on_output(std::function<void()> Callback);
   void send_command(const std::string& Characters);   // Keys typed, to the shell.
+  // Pasted text, to the shell: line ends become Enter, control characters are left out, and it is marked as a paste if the program
+  //  asked for that (mode 2004).  Do not hold BUF_MUTEX.
+  void paste(const std::string& Text);
   std::mutex& get_mutex();
 
   // BUF_MUTEX, for anyone but the reader thread (the thread that draws).  Use this, not the mutex itself: a std::mutex does not take
@@ -179,7 +182,18 @@ class TERMINAL : private vtmux::EmulatorListener
 
   // --- What the widget reads (call with BUF_MUTEX held) ---
 
+  // Lines by a number that stays with them as they scroll up into the scrollback (for selecting text).  view_first_line is the number
+  //  of the top row of the view.  read_line: one character for each column (0 for the second column of a wide one), and whether the
+  //  line ran on into the next.  False if there is no such line (any more).
+  uint64_t view_first_line();
+  bool read_line(uint64_t Line, std::u32string &Chars, bool &Wrapped);
+
+  // A copy the program asked for (OSC 52), decoded.  False if there is none.
+  bool take_clipboard(std::string &Text);
+
   bool application_cursor_keys();
+  int mouse_tracking();                               // 0: the program wants no mouse.  9, 1000: clicks; 1002: and drags; 1003: all movement
+  bool mouse_sgr();                                   // reports in the extended form (mode 1006)
   bool cursor_visible();
   int cursor_row();
   int cursor_col();

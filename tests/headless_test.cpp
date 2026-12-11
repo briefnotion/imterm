@@ -499,6 +499,260 @@ int main()
   press(ImGuiKey_U);
   io.AddKeyEvent(ImGuiMod_Ctrl, false);
   frames(5);
+  // The gesture sorter (gesture.h), with times and places of our own.
+  {
+    using G = POINTER_GESTURE;
+    // Steps of {time, down, x, y}; what comes out, as letters: T tap, L long press, S swipe and its way, B M E a drag.
+    struct STEP { unsigned long time; bool down; float x, y; };
+    auto sort = [](std::initializer_list<STEP> steps)
+    {
+      G gesture;
+      std::vector<G::EVENT> events;
+      for (const STEP &step : steps) gesture.update(step.time, step.down, step.x, step.y, events);
+      std::string out;
+      for (const G::EVENT &event : events)
+      {
+        out += "TLSBME"[(int)event.WHAT];
+        if (event.WHAT == G::KIND::SWIPE) out += " LRUD"[(int)event.WAY];
+      }
+      return out;
+    };
+    check(sort({{0, true, 100, 100}, {80, true, 104, 97}, {120, false, 104, 97}}) == "T", "gesture: down and up is a tap, with a little finger wobble");
+    check(sort({{0, true, 100, 100}, {300, true, 100, 100}, {520, true, 101, 100}, {900, true, 300, 100}, {950, false, 300, 100}}) == "L",
+          "gesture: held still is a long press, and nothing more comes of it");
+    check(sort({{0, true, 100, 100}, {700, false, 100, 100}}) == "L", "gesture: also when the system was too slow to look in between");
+    check(sort({{0, true, 300, 100}, {60, true, 200, 105}, {120, false, 120, 110}}) == "SL", "gesture: a quick flick left is a swipe");
+    check(sort({{0, true, 100, 300}, {60, true, 105, 200}, {120, false, 108, 100}}) == "SU", "gesture: and up");
+    check(sort({{0, true, 100, 100}, {100, true, 160, 100}, {300, true, 220, 100}, {400, true, 220, 100}, {500, true, 260, 100}, {600, false, 260, 100}}) == "BMME",
+          "gesture: a slower movement is a drag");
+    check(sort({{0, true, 100, 100}, {60, true, 130, 100}, {100, false, 130, 100}}) == "BE", "gesture: quick but short is a drag too, not a swipe");
+    check(sort({{0, true, 100, 100}, {60, true, 180, 180}, {100, false, 250, 250}}) == "BE", "gesture: and quick but slanting");
+  }
+
+  // The mouse goes to a program that asks for it.  cat -v shows what it is sent.
+  {
+    SCREEN = TERMINAL_SCREEN();                              // (buttons hidden again)
+    io.DisplaySize = ImVec2(900, 520);
+    frames(5);
+    auto buttons_shown = [&]()
+    {
+      for (const ImGuiWindow *window : ImGui::GetCurrentContext()->Windows)
+      {
+        if (window->Active && std::strstr(window->Name, "/Console Buttons") != nullptr) return true;
+      }
+      return false;
+    };
+    // The middle of a cell of the selected console.
+    auto cell = [&](int col, int row)
+    {
+      const ImVec2 pad = ImGui::GetStyle().WindowPadding;
+      return ImVec2(pad.x * 2.0f + ((float)col + 0.5f) * term().CELL_REAL_W, pad.y * 2.0f + ((float)row + 0.5f) * term().CELL_REAL_H);
+    };
+    auto move = [&](ImVec2 at) { io.AddMousePosEvent(at.x, at.y); frames(1); };
+    auto button = [&](int which, bool down) { io.AddMouseButtonEvent(which, down); frames(1); };
+    auto tap = [&](ImVec2 at, int which = 0) { move(at); button(which, true); button(which, false); frames(20); };
+    auto program = [&](const char *modes)
+    {
+      term().send_command("\x03");                           // (end the one before)
+      frames(10);
+      type(std::string("clear; printf '") + modes + "'; cat -v");
+      press(ImGuiKey_Enter);
+      frames(30);
+    };
+    auto has = [&](const char *text) { return screen_text().find(text) != std::string::npos; };
+
+    program("\\033[?1000h\\033[?1006h");
+    tap(cell(10, 8));
+    check(has("^[[<0;11;9M^[[<0;11;9m"), "mouse: a tap is a press and a release at that cell");
+    check(buttons_shown() == false, "mouse: and does not bring up the buttons");
+    tap(cell(3, 9), 1);
+    check(has("^[[<2;4;10M^[[<2;4;10m"), "mouse: the right button");
+    move(cell(5, 6));
+    io.AddMouseWheelEvent(0.0f, 1.0f);
+    frames(5);
+    check(has("^[[<64;6;7M"), "mouse: the wheel goes to the program");
+
+    program("\\033[?1000l\\033[?1002h\\033[?1006h");
+    move(cell(10, 8));
+    button(0, true);
+    frames(20);                                               // (long enough not to be a swipe, not so long as a long press)
+    move(cell(14, 8));
+    move(cell(18, 8));
+    button(0, false);
+    frames(5);
+    check(has("^[[<0;11;9M") && has("^[[<32;19;9M") && has("^[[<0;19;9m"), "mouse: a drag is press, movement, release");
+
+    program("\\033[?1006h\\033[?1002h");
+    move(cell(40, 8));
+    button(0, true);
+    io.AddMousePosEvent(cell(25, 8).x, cell(25, 8).y); frames(1, 10);
+    io.AddMousePosEvent(cell(10, 8).x, cell(10, 8).y); frames(1, 10);
+    button(0, false);
+    frames(5);
+    check(has("^[[<") == false, "mouse: a swipe is not passed to the program");
+    move(cell(10, 8));
+    button(0, true);
+    frames(40);
+    button(0, false);
+    frames(5);
+    check(has("^[[<") == false && buttons_shown(), "mouse: nor a long press, which brings up the buttons");
+
+    SCREEN = TERMINAL_SCREEN();
+    frames(5);
+    io.AddKeyEvent(ImGuiMod_Shift, true);
+    frames(1);
+    tap(cell(10, 8));
+    io.AddKeyEvent(ImGuiMod_Shift, false);
+    frames(3);
+    check(has("^[[<") == false && buttons_shown(), "mouse: Shift keeps a tap from the program");
+
+    SCREEN = TERMINAL_SCREEN();
+    frames(5);
+    program("\\033[?1006l\\033[?1002l\\033[?1000h");
+    tap(cell(0, 8));
+    check(has("^[[M !)^[[M#!)"), "mouse: the old form of report, for a program that does not ask for the new");
+
+    program("\\033[?1000l");
+    tap(cell(10, 8));
+    check(has("^[[") == false && buttons_shown(), "mouse: with no program asking, a tap brings up the buttons");
+    term().send_command("\x03");
+    frames(10);
+    SCREEN = TERMINAL_SCREEN();
+    frames(5);
+  }
+
+  // Selecting, copying and pasting.
+  {
+    SCREEN = TERMINAL_SCREEN();
+    io.DisplaySize = ImVec2(900, 520);
+    frames(5);
+    auto cell = [&](int col, int row)
+    {
+      const ImVec2 pad = ImGui::GetStyle().WindowPadding;
+      return ImVec2(pad.x * 2.0f + ((float)col + 0.5f) * term().CELL_REAL_W, pad.y * 2.0f + ((float)row + 0.5f) * term().CELL_REAL_H);
+    };
+    auto move = [&](ImVec2 at) { io.AddMousePosEvent(at.x, at.y); frames(1); };
+    auto button = [&](int which, bool down) { io.AddMouseButtonEvent(which, down); frames(1); };
+    auto tap = [&](ImVec2 at, int which = 0) { move(at); button(which, true); button(which, false); frames(3); };
+    auto drag = [&](ImVec2 from, ImVec2 to) { frames(20); move(from); button(0, true); frames(20); move(to); button(0, false); frames(3); };
+    auto clipboard = [&]() { return std::string(ImGui::GetClipboardText() ? ImGui::GetClipboardText() : ""); };
+    auto run = [&](const std::string &command) { type(command); press(ImGuiKey_Enter); frames(30); };
+    auto has = [&](const char *text) { return screen_text().find(text) != std::string::npos; };
+    auto key_with = [&](ImGuiKey modifier_a, ImGuiKey modifier_b, ImGuiKey key)
+    {
+      io.AddKeyEvent(modifier_a, true);
+      if (modifier_b != ImGuiKey_None) io.AddKeyEvent(modifier_b, true);
+      frames(1);
+      press(key);
+      io.AddKeyEvent(modifier_a, false);
+      if (modifier_b != ImGuiKey_None) io.AddKeyEvent(modifier_b, false);
+      frames(20);
+    };
+
+    run("clear; printf '\\n\\n\\n\\n\\n'; echo 'alpha beta/gamma.txt delta'; echo second");
+
+    ImGui::SetClipboardText("");
+    drag(cell(0, 5), cell(9, 5));
+    check(clipboard() == "alpha beta", "select: a drag selects and copies");
+    drag(cell(25, 5), cell(21, 5));
+    check(clipboard() == "delta", "select: also from right to left");
+    drag(cell(21, 5), cell(60, 6));
+    check(clipboard() == "delta\nsecond", "select: over two lines, without the blanks after the text");
+
+    frames(20);
+    tap(cell(10, 5));
+    tap(cell(10, 5));
+    check(clipboard() == "beta/gamma.txt", "select: a double tap selects a word, a path whole");
+    tap(cell(10, 5));
+    check(clipboard() == "alpha beta/gamma.txt delta", "select: a third tap the line");
+
+    ImGui::SetClipboardText("something else");
+    key_with(ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiKey_C);
+    check(clipboard() == "alpha beta/gamma.txt delta", "select: Ctrl+Shift+C copies it again");
+
+    run("clear; printf '\\n\\n\\n\\n\\n'; printf 'w%.0s' $(seq 1 150); echo");
+    frames(20);
+    tap(cell(3, 6));
+    tap(cell(3, 6));
+    check(clipboard() == std::string(150, 'w'), "select: a word that ran on to the next row is one, with no line break");
+
+    // Text written over a selection takes the mark off.
+    run("clear; printf '\\n\\n\\n\\n\\n'; echo keep_me; (sleep 4; printf '\\033[6;1Hchanged') &");
+    drag(cell(0, 5), cell(6, 5));
+    check(clipboard() == "keep_me", "select: (selected before it is written over)");
+    for (int i = 0; i < 400 && screen_text().find("changed") == std::string::npos; i++) frames(1);
+    frames(5);
+    ImGui::SetClipboardText("untouched");
+    key_with(ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiKey_C);
+    check(clipboard() == "untouched", "select: text written over it takes the selection off");
+
+    // Dragging above the text goes back through the scrollback.
+    run("clear; seq 1000 1200");
+    frames(20);
+    move(cell(3, 5));
+    button(0, true);
+    frames(20);
+    move(ImVec2(cell(0, 0).x, 1.0f));
+    frames(40);
+    button(0, false);
+    frames(5);
+    {
+      const std::string copied = clipboard();
+      check(term().view_offset() > 5 && std::count(copied.begin(), copied.end(), '\n') > 10,
+            "select: dragging above the text scrolls back and selects on");
+    }
+
+    // Pasting.
+    ImGui::SetClipboardText("echo pasted_$((6*7))\n");
+    key_with(ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiKey_V);
+    frames(20);
+    press(ImGuiKey_Enter);
+    frames(20);
+    check(has("pasted_42"), "paste: Ctrl+Shift+V");
+    ImGui::SetClipboardText("echo again_$((6+1))\n");
+    key_with(ImGuiMod_Shift, ImGuiKey_None, ImGuiKey_Insert);
+    frames(20);
+    press(ImGuiKey_Enter);
+    frames(20);
+    check(has("again_7"), "paste: Shift+Insert");
+    ImGui::SetClipboardText("echo middle_$((1+1))\n");
+    move(cell(10, 10));
+    button(2, true);
+    button(2, false);
+    frames(30);
+    press(ImGuiKey_Enter);
+    frames(20);
+    check(has("middle_2"), "paste: the middle button");
+
+    run("clear; printf '\\033[?2004h'; cat -v");
+    ImGui::SetClipboardText("one\x1B[201~two\x07");
+    key_with(ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiKey_V);
+    press(ImGuiKey_Enter);
+    frames(20);
+    check(has("^[[200~one[201~two^[[201~"), "paste: marked as a paste when asked for, with control characters left out");
+    key_with(ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiKey_C);
+    check(has("^C") == false, "paste: Ctrl+Shift+C is not sent to the program as Ctrl+C");
+    term().send_command("\x03");
+    frames(10);
+
+    // The program has the mouse: Shift+drag still selects.
+    run("clear; printf '\\n\\n\\n\\n\\n'; echo shifted; printf '\\033[?1000h\\033[?1006h'; cat -v");
+    ImGui::SetClipboardText("");
+    io.AddKeyEvent(ImGuiMod_Shift, true);
+    drag(cell(0, 5), cell(6, 5));
+    io.AddKeyEvent(ImGuiMod_Shift, false);
+    frames(5);
+    check(clipboard() == "shifted" && has("^[[<") == false, "select: Shift+drag selects while a program has the mouse");
+    term().send_command("\x03");
+    run("printf '\\033[?1000l\\033[?2004l'");
+
+    // A copy the program asks for.
+    run("printf '\\033]52;c;aGVsbG8gdGhlcmU=\\007'");
+    check(clipboard() == "hello there", "copy: a program's copy (OSC 52) goes to the clipboard");
+    SCREEN = TERMINAL_SCREEN();
+    frames(5);
+  }
+
   // Tabs, as rasfled has them: a click on the console shows them, "+" opens one more (nine at most).
   {
     io.DisplaySize = ImVec2(900, 520);
@@ -507,12 +761,21 @@ int main()
     {
       io.AddMousePosEvent(x, y);        frames(1);
       io.AddMouseButtonEvent(0, true);  frames(1);
-      io.AddMouseButtonEvent(0, false); frames(2);
+      io.AddMouseButtonEvent(0, false); frames(20);      // (past the wait for a second tap)
     };
     const ImVec2 size = SD.SCREEN_DEFAULTS.SIZE_BUTTON_TAB;
     const ImGuiStyle &style = ImGui::GetStyle();
     auto button = [&](int pos) { click(style.WindowPadding.x * 2.0f + (float)pos * (size.x + style.ItemSpacing.x) + size.x / 2.0f, style.WindowPadding.y * 2.0f + size.y / 2.0f); };
     auto run = [&](const std::string &command) { type(command); press(ImGuiKey_Enter); frames(30); };
+
+    // The Paste button.
+    ImGui::SetClipboardText("echo button_$((4+4))\n");
+    click(450.0f, 300.0f);
+    button(2);                                               // after tab 1 and "+"
+    frames(30);
+    press(ImGuiKey_Enter);
+    frames(30);
+    check(screen_text().find("button_8") != std::string::npos, "the Paste button pastes");
 
     run("clear; echo in_the_first_$((1))");
     click(450.0f, 300.0f);                                   // show the buttons

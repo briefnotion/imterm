@@ -381,6 +381,7 @@ void TERMINAL::write_all(const char *Data, size_t Size)
     }
     Data += n;
     Size -= (size_t)n;
+    stalls_left = 2;                          // (it is reading: a long paste fills the buffer many times)
   }
 }
 
@@ -388,6 +389,148 @@ void TERMINAL::send_command(const std::string& Characters)
 {
   VIEW_OFFSET = 0;                      // Typing shows you the live screen.
   write_all(Characters.data(), Characters.size());
+}
+
+void TERMINAL::paste(const std::string& Text)
+{
+  std::string clean;
+  clean.reserve(Text.size() + 12);
+  for (size_t i = 0; i < Text.size(); i++)
+  {
+    const unsigned char c = (unsigned char)Text[i];
+    if (c == '\r' || c == '\n')
+    {
+      if (c == '\n' && i > 0 && Text[i - 1] == '\r')
+      {
+        continue;
+      }
+      clean += '\r';
+    }
+    else if (c == '\t' || (c >= 0x20 && c != 0x7F))
+    {
+      // (U+0080 to U+009F are control characters too: C2 80 to C2 9F.)
+      if (c == 0xC2 && i + 1 < Text.size() && (unsigned char)Text[i + 1] < 0xA0)
+      {
+        i++;
+        continue;
+      }
+      clean += (char)c;
+    }
+  }
+  if (clean.empty())
+  {
+    return;
+  }
+
+  bool bracketed = false;
+  {
+    const std::unique_lock<std::mutex> lock = lock_screen();
+    bracketed = EMU.bracketed_paste();
+  }
+  if (bracketed)
+  {
+    clean = "\x1B[200~" + clean + "\x1B[201~";      // (no ESC is left inside: the end mark cannot be faked)
+  }
+  send_command(clean);
+}
+
+uint64_t TERMINAL::view_first_line()
+{
+  const int offset = EMU.alt_screen() ? 0 : std::min(VIEW_OFFSET.load(), (int)EMU.scrollback_size());
+  return EMU.scrollback_pushed() - (uint64_t)offset;
+}
+
+bool TERMINAL::read_line(uint64_t Line, std::u32string &Chars, bool &Wrapped)
+{
+  Chars.clear();
+  Wrapped = false;
+
+  const uint64_t pushed = EMU.scrollback_pushed();
+  const std::vector<vtmux::Cell> *history_line = nullptr;
+  int width = EMU.cols();
+  int row = 0;
+  if (Line < pushed)
+  {
+    const uint64_t back = pushed - Line;                      // 1 is the newest line of the scrollback
+    if (back > EMU.scrollback_size())
+    {
+      return false;
+    }
+    history_line = &EMU.scrollback_line(EMU.scrollback_size() - (size_t)back);
+    width = (int)history_line->size();
+  }
+  else
+  {
+    if (Line - pushed >= (uint64_t)EMU.rows())
+    {
+      return false;
+    }
+    row = (int)(Line - pushed);
+  }
+
+  for (int col = 0; col < width; col++)
+  {
+    const vtmux::Cell &cell = history_line ? (*history_line)[(size_t)col] : EMU.cell(row, col);
+    char32_t ch = cell.ch;
+    if (cell.attrs & vtmux::ATTR_WIDE_TAIL)
+    {
+      ch = 0;
+    }
+    else if ((cell.attrs & vtmux::ATTR_HIDDEN) || ch < 0x20)
+    {
+      ch = U' ';
+    }
+    Chars.push_back(ch);
+    if (col == width - 1)
+    {
+      Wrapped = (cell.attrs & vtmux::ATTR_WRAPPED) != 0;
+    }
+  }
+  return true;
+}
+
+bool TERMINAL::take_clipboard(std::string &Text)
+{
+  std::vector<std::string> writes;
+  {
+    const std::unique_lock<std::mutex> lock = lock_screen();
+    if (EMU.has_clipboard() == false)
+    {
+      return false;
+    }
+    writes = EMU.take_clipboard();
+  }
+
+  // The newest:  ESC ] 52 ; selection ; base64 BEL
+  const std::string &sequence = writes.back();
+  const size_t start = sequence.find(';', 5);
+  if (start == std::string::npos)
+  {
+    return false;
+  }
+
+  Text.clear();
+  unsigned int bits = 0;
+  int count = 0;
+  for (size_t i = start + 1; i < sequence.size(); i++)
+  {
+    const char c = sequence[i];
+    int value = 0;
+    if (c >= 'A' && c <= 'Z')      value = c - 'A';
+    else if (c >= 'a' && c <= 'z') value = c - 'a' + 26;
+    else if (c >= '0' && c <= '9') value = c - '0' + 52;
+    else if (c == '+')             value = 62;
+    else if (c == '/')             value = 63;
+    else break;                                               // padding, or the end
+    bits = (bits << 6) | (unsigned int)value;
+    count += 6;
+    if (count >= 8)
+    {
+      count -= 8;
+      Text += (char)((bits >> count) & 0xFF);
+    }
+  }
+  return Text.empty() == false;
 }
 
 void TERMINAL::reader_thread()
@@ -465,8 +608,6 @@ void TERMINAL::reader_thread()
         {
           tell_size();                        // (A program switched to 80 or 132 columns.)
         }
-
-        EMU.take_clipboard();                 // OSC 52 is not used yet.  (They are kept few, but empty them.)
 
         // A view looking back stays on the same lines while new ones scroll off the top.
         const uint64_t pushed = EMU.scrollback_pushed();
@@ -613,6 +754,16 @@ void TERMINAL::scroll_view_to_live()
 bool TERMINAL::application_cursor_keys()
 {
   return EMU.application_cursor_keys();
+}
+
+int TERMINAL::mouse_tracking()
+{
+  return EMU.mouse_tracking();
+}
+
+bool TERMINAL::mouse_sgr()
+{
+  return EMU.mouse_sgr();
 }
 
 bool TERMINAL::cursor_visible()

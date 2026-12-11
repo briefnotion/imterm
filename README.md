@@ -47,17 +47,31 @@ panel.
 Keys typed during a slide go to the console being slid to.  A console that closes is replaced at once, without a slide.  Because
 imterm takes `Alt+Left` and `Alt+Right`, programs do not get them (`Ctrl+Left` / `Ctrl+Right` still move by words in bash).
 
+Mouse and touch (a finger arrives as the left button):
+
+- A program that asks for the mouse (htop, mc, vim with `mouse=a`) gets taps, drags, the right and middle buttons and the wheel.
+  Hold `Shift` to keep them from it.
+- When no program has the mouse (or with `Shift` held): **drag** selects, **double tap** a word, **triple tap** a line.  What is
+  selected is copied at once.  Dragging above or below the text goes on into the scrollback.  Start moving within half a second, or it
+  is a long press.
+- **Paste:** the `Paste` button, the middle button, `Ctrl+Shift+V` or `Shift+Insert`.  `Ctrl+Shift+C` or `Ctrl+Insert` copies the
+  selection again.  A program's own copy request (OSC 52) goes to the clipboard.
+- A tap brings up the buttons when no program has the mouse; a **long press** (half a second, held still) brings them up at any time.
+- A **swipe** (a quick flick) is recognised and does nothing yet.  Long presses and swipes are never passed to programs.
+`source/gesture.h` sorts a press into tap, long press, swipe or drag; its distances and times are at the top of the class.
+
 Keys: the mouse wheel and `Shift+PageUp`, `Shift+PageDown`, `Shift+Home`, `Shift+End` look back through the scrollback; typing returns to the live screen.
 
 ## Layout
 
 | Path | From | Notes |
 |---|---|---|
-| `engine/src/vtparser.*`, `emulator.*`, `width.*`, `pictures.h` | vtmux (6daae1d) | the parser (split-proof state machine, UTF-8) and the screen in memory: scrollback, alternate screen, wide characters, modes, replies.  Plain data: no pty, threads or drawing.  Changes are marked `imterm:` (a listener for ReGIS, see below) |
+| `engine/src/vtparser.*`, `emulator.*`, `width.*`, `pictures.h` | vtmux (6daae1d) | the parser (split-proof state machine, UTF-8) and the screen in memory: scrollback, alternate screen, wide characters, modes, replies.  Plain data: no pty, threads or drawing.  Changes are marked `imterm:` (a listener for ReGIS, see below; a mark where a line ran on, for copying) |
 | `engine/vtscreen/vtscreen.h` | vtscreen (de41d2e, as pinned by vtmux) | only needed by the emulator for Sixel/ReGIS pictures, which imterm does not use yet.  Can go once nothing includes it |
 | `engine/tests/` | vtmux | vtmux's tests for those files, unchanged: `engine/tests/run_tests.sh` |
 | `source/terminal.cpp`, `.h` | new | `TERMINAL`: the shell on a pty, the reader thread, the lock, the size.  Same public face as rasfled's (`create`, `send_command`, `get_mutex`, `get_line_text`, `SHELL_EXITED`, `PLOT`...) |
 | `source/regis_plot.h`, `regis_draw.h` | rasfled2, unchanged | ReGIS vector shapes, kept in step with the text through the emulator's listener |
+| `source/gesture.h` | new, goes with the widget | `POINTER_GESTURE`: tap, long press, swipe or drag |
 | `source/animate.h` | new, goes with the widget | `ANIMATE_VALUE`: a number that moves to a new value over a set time, "whoosh and stop" or straight, timed by the clock.  Anything can use it |
 | `source/widgets_terminal.cpp`, `.h` | shared with rasfled2 | the ImGui widget: one entry (`display`), the tabs, layered drawing.  Written to be copied into rasfled2 as it is: what only imterm has (*Corpo*, *Theme*) is inside `TERMINAL_THEME_BUTTONS` |
 | `source/system.h`, `widgets.h`, `screen4_helper.*` | small stand-ins | what the widget uses, same names as rasfled (the consoles are the list `TERMINAL_THREADS`) |
@@ -164,7 +178,7 @@ Width is cropped, not reflowed (the engine's rule): a line cut by a narrower win
 
 ## Not done yet
 
-- No selection or clipboard (the engine collects OSC 52 requests; they are dropped), no mouse reporting to programs, no bracketed paste from the widget.
+- No middle-click "primary selection": there is one clipboard.
 - No reflow on width changes.
 - Sixel pictures are off (so vtmux, which draws pictures as Sixel, shows none inside imterm: see vtmux/TODO.md).
 
