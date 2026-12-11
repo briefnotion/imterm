@@ -1111,6 +1111,15 @@ int main()
   frames(3);
   check(SD.TERMINAL_THREADS.empty(), "the last console going leaves none (the program closes)");
 
+  // A program that does not close then (rasfled) can still get one back.
+  io.AddMousePosEvent(450.0f, 200.0f);                 frames(1, 10);
+  io.AddMouseButtonEvent(0, true);                     frames(1, 10);
+  io.AddMousePosEvent(450.0f, 400.0f);                 frames(1, 10);
+  io.AddMouseButtonEvent(0, false);                    frames(5, 10);
+  press(ImGuiKey_Enter);
+  frames(30);
+  check(SD.TERMINAL_THREADS.size() == 1, "with none left, a swipe down and OK makes one");
+
   printf("%d checks, %d failed\n", CHECKS, FAILS);
   ImGui::DestroyContext();
   return FAILS == 0 ? 0 : 1;

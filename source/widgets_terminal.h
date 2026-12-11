@@ -102,7 +102,7 @@ class TERMINAL_SCREEN
   RADIAL_MENU MENU;
   TERMINAL*   MENU_FOR = nullptr;                   // The console it was opened on.  (Only compared.)
 
-  void long_press(TERMINAL &Term, ImVec2 At);
+  void long_press(system_data &sdSysData, TERMINAL &Term, ImVec2 At);
   // The menu while it is up: what is under the pointer, doing what was chosen, and drawing it.
   void menu_terminal(system_data &sdSysData, TERMINAL *Term, bool Held);
   void swipe(system_data &sdSysData, POINTER_GESTURE::DIRECTION Way);

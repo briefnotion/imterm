@@ -785,7 +785,7 @@ static std::string mouse_report(int Button, int Col, int Row, bool Release, bool
   return std::string("\x1B[M") + (char)(32 + old_code) + (char)(33 + Col) + (char)(33 + Row);
 }
 
-void TERMINAL_SCREEN::long_press(TERMINAL &Term, ImVec2 At)
+void TERMINAL_SCREEN::long_press(system_data &sdSysData, TERMINAL &Term, ImVec2 At)
 {
   const char *clipboard = ImGui::GetClipboardText();
   std::vector<RADIAL_ITEM> items;
@@ -794,6 +794,8 @@ void TERMINAL_SCREEN::long_press(TERMINAL &Term, ImVec2 At)
 
   const ImVec2 corner = ImGui::GetWindowPos();
   const ImVec2 size = ImGui::GetWindowSize();
+  MENU.WIDTH = sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON.x;        // (so it scales with the program's buttons)
+  MENU.HOLE = MENU.WIDTH * 0.4f;
   MENU.open(std::move(items), At, corner, ImVec2(corner.x + size.x, corner.y + size.y));
   MENU_FOR = &Term;
 }
@@ -1331,7 +1333,7 @@ void TERMINAL_SCREEN::pointer_terminal(system_data &sdSysData, TERMINAL *Term, b
       case POINTER_GESTURE::KIND::LONG_PRESS:
         if (Term != nullptr && SLIDING == false)
         {
-          long_press(*Term, ImVec2(event.X, event.Y));
+          long_press(sdSysData, *Term, ImVec2(event.X, event.Y));
         }
         break;
       case POINTER_GESTURE::KIND::SWIPE:
@@ -1480,6 +1482,10 @@ void TERMINAL_SCREEN::display(system_data &sdSysData)
   }
   */
 
+  // Whenever this screen is shown the keyboard is its own, also while it asks a question or has no console: the main program's
+  //  keyboard commands are off.
+  sdSysData.PANEL_CONTROL.console_disable();
+
   // Screen
   ImVec4 working_area = get_working_area();
   
@@ -1585,6 +1591,15 @@ void TERMINAL_SCREEN::display(system_data &sdSysData)
         }
       }
       ImGui::PopStyleColor();
+    }
+
+    if (count == 0)
+    {
+      // (There is no button to press: say how to get one back.)
+      const char *none = "No console.  Swipe down for a new one.";
+      const ImVec2 size = ImGui::CalcTextSize(none);
+      ImGui::SetCursorPos(ImVec2((panel_size.x - size.x) * 0.5f, (panel_size.y - size.y) * 0.5f));
+      ImGui::TextUnformatted(none);
     }
 
     for (auto &console : sdSysData.TERMINAL_THREADS)
