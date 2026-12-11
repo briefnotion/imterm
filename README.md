@@ -37,7 +37,7 @@ XWayland: GLFW 3.4's Wayland backend crashes in `glfwTerminate` when the window 
 after N frames (for tests).
 
 Tabs: a click on the terminal shows the buttons (they go away again after 30 seconds): a number for each console, `+` for a new
-one (nine at most), then *Corpo* and *Theme*.  A console whose shell exits loses its tab; the last one closes the window.  The
+one (nine at most), `Paste`, then *Corpo* and *Theme*.  A console whose shell exits loses its tab; the last one closes the window.  The
 buttons lie over the top lines of text, and in a narrow window the right-hand ones are cut off.
 
 Sliding (from [vtmux](https://github.com/briefnotion/vtmux)): the consoles sit side by side in a row, in tab order.  `Alt+Left` and
@@ -57,7 +57,12 @@ Mouse and touch (a finger arrives as the left button):
 - **Paste:** the `Paste` button, the middle button, `Ctrl+Shift+V` or `Shift+Insert`.  `Ctrl+Shift+C` or `Ctrl+Insert` copies the
   selection again.  A program's own copy request (OSC 52) goes to the clipboard.
 - A tap brings up the buttons when no program has the mouse; a **long press** (half a second, held still) brings them up at any time.
-- A **swipe** (a quick flick) is recognised and does nothing yet.  Long presses and swipes are never passed to programs.
+- A **swipe** (a quick flick) moves the consoles, which follow the finger: left brings in the next one, right the one before.
+  **Down** makes a new console beside this one (nine at most).  **Up closes the one on the screen**, with whatever is running in it;
+  the only console cannot be closed this way.  Long presses and swipes are never passed to programs.
+- Making a console (a swipe or `+`) and closing one are asked about first, **OK** or **Cancel** (`Enter` or `Esc`).  `exit` is not.
+- A new console pushes the old one off to the left and comes down from the top; a closed one (swiped up, or its shell exited) goes
+  up off the top and its neighbour comes in, much as in vtmux.
 `source/gesture.h` sorts a press into tap, long press, swipe or drag; its distances and times are at the top of the class.
 
 Keys: the mouse wheel and `Shift+PageUp`, `Shift+PageDown`, `Shift+Home`, `Shift+End` look back through the scrollback; typing returns to the live screen.
@@ -71,6 +76,7 @@ Keys: the mouse wheel and `Shift+PageUp`, `Shift+PageDown`, `Shift+Home`, `Shift
 | `engine/tests/` | vtmux | vtmux's tests for those files, unchanged: `engine/tests/run_tests.sh` |
 | `source/terminal.cpp`, `.h` | new | `TERMINAL`: the shell on a pty, the reader thread, the lock, the size.  Same public face as rasfled's (`create`, `send_command`, `get_mutex`, `get_line_text`, `SHELL_EXITED`, `PLOT`...) |
 | `source/regis_plot.h`, `regis_draw.h` | rasfled2, unchanged | ReGIS vector shapes, kept in step with the text through the emulator's listener |
+| `source/ok_cancel.h` | new, goes with the widget | `OK_CANCEL_BOX`: a question with OK and Cancel, for any routine that wants a yes |
 | `source/gesture.h` | new, goes with the widget | `POINTER_GESTURE`: tap, long press, swipe or drag |
 | `source/animate.h` | new, goes with the widget | `ANIMATE_VALUE`: a number that moves to a new value over a set time, "whoosh and stop" or straight, timed by the clock.  Anything can use it |
 | `source/widgets_terminal.cpp`, `.h` | shared with rasfled2 | the ImGui widget: one entry (`display`), the tabs, layered drawing.  Written to be copied into rasfled2 as it is: what only imterm has (*Corpo*, *Theme*) is inside `TERMINAL_THEME_BUTTONS` |

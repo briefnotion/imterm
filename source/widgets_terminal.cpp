@@ -799,11 +799,201 @@ void TERMINAL_SCREEN::long_press(system_data &sdSysData)
   show_buttons(sdSysData);
 }
 
+void TERMINAL_SCREEN::turn_console(system_data &sdSysData, int Step)
+{
+  const int count = (int)sdSysData.TERMINAL_THREADS.size();
+  if (count > 0)
+  {
+    int &selected = sdSysData.PANEL_CONTROL.PANELS.TERMINAL_SELECTED;
+    selected = ((selected + Step) % count + count) % count;
+  }
+}
+
 void TERMINAL_SCREEN::swipe(system_data &sdSysData, POINTER_GESTURE::DIRECTION Way)
 {
-  // To be defined.
-  (void)sdSysData;
-  (void)Way;
+  // The consoles follow the finger: a swipe left brings in the one after (as Alt+Right does), a swipe right the one before.
+  //  Down: a new console.  Up: the one on the screen is closed, unless it is the only one.
+  if (Way == POINTER_GESTURE::DIRECTION::LEFT)
+  {
+    turn_console(sdSysData, 1);
+  }
+  else if (Way == POINTER_GESTURE::DIRECTION::RIGHT)
+  {
+    turn_console(sdSysData, -1);
+  }
+  else if (Way == POINTER_GESTURE::DIRECTION::DOWN)
+  {
+    ask_new_console(sdSysData);
+  }
+  else if (Way == POINTER_GESTURE::DIRECTION::UP)
+  {
+    ask_close_console(sdSysData);
+  }
+}
+
+void TERMINAL_SCREEN::ask_new_console(system_data &sdSysData)
+{
+  if (sdSysData.TERMINAL_THREADS.size() < 9)
+  {
+    ASK_TO_CLOSE = nullptr;
+    ASK.ask("New console?");
+  }
+}
+
+void TERMINAL_SCREEN::ask_close_console(system_data &sdSysData)
+{
+  const int count = (int)sdSysData.TERMINAL_THREADS.size();
+  if (count > 1)
+  {
+    const int selected = std::max(0, std::min((int)sdSysData.PANEL_CONTROL.PANELS.TERMINAL_SELECTED, count - 1));
+    ASK_TO_CLOSE = sdSysData.TERMINAL_THREADS[selected].get();
+    ASK.ask("Close console " + std::to_string(selected + 1) + "?");
+  }
+}
+
+void TERMINAL_SCREEN::answer_question(system_data &sdSysData, ImVec2 Middle)
+{
+  // Where the console asked about is now; it may have gone by itself, or become the only one.
+  int pos = -1;
+  for (int i = 0; i < (int)sdSysData.TERMINAL_THREADS.size(); i++)
+  {
+    if (sdSysData.TERMINAL_THREADS[i].get() == ASK_TO_CLOSE)
+    {
+      pos = i;
+    }
+  }
+  if (ASK.is_open() && ASK_TO_CLOSE != nullptr && (pos < 0 || sdSysData.TERMINAL_THREADS.size() < 2))
+  {
+    ASK.close();
+  }
+
+  if (ASK.draw(sdSysData, Middle) == OK_CANCEL_BOX::ANSWER::OK)
+  {
+    if (ASK_TO_CLOSE == nullptr)
+    {
+      new_console(sdSysData);
+    }
+    else
+    {
+      close_console(sdSysData, pos);
+    }
+  }
+}
+
+// ---- Opening and closing consoles ----
+
+void TERMINAL_SCREEN::start_change(system_data &sdSysData, CHANGE What)
+{
+  // vtmux's time: two steps, the whole one and a half times a slide of one console.
+  static const float CHANGE_MS = 1500.0f;
+
+  CHANGING = What;
+  CHANGE_TO = sdSysData.TERMINAL_THREADS[sdSysData.PANEL_CONTROL.PANELS.TERMINAL_SELECTED].get();
+  CHANGE_PART.set(0.0f);
+  CHANGE_PART.move_to(sdSysData.PROGRAM_TIME.current_frame_time(), 1.0f, CHANGE_MS, ANIMATE_VALUE::CURVE::LINEAR);
+
+  // (The row of consoles is put where it will end up: there is no sliding along it as well.)
+  SLIDE.set((float)sdSysData.PANEL_CONTROL.PANELS.TERMINAL_SELECTED);
+  SLIDE_COUNT = (int)sdSysData.TERMINAL_THREADS.size();
+}
+
+void TERMINAL_SCREEN::end_change()
+{
+  CHANGING = CHANGE::NONE;
+  CHANGE_FROM = nullptr;
+  CHANGE_TO = nullptr;
+  LEAVING.reset();                                  // (this is when a closed console's shell is hung up)
+}
+
+bool TERMINAL_SCREEN::new_console(system_data &sdSysData)
+{
+  const int count = (int)sdSysData.TERMINAL_THREADS.size();
+  if (count >= 9)
+  {
+    return false;
+  }
+  end_change();
+
+  int &selected = sdSysData.PANEL_CONTROL.PANELS.TERMINAL_SELECTED;
+  auto console = std::make_unique<TERMINAL>();
+  console->create();
+
+  int pos = 0;
+  if (count > 0)
+  {
+    selected = std::max(0, std::min(selected, count - 1));
+    TERMINAL &old = *sdSysData.TERMINAL_THREADS[selected];
+    CHANGE_FROM = &old;
+    pos = selected + 1;
+
+    // The size of the others, from the start: the shell's first prompt is written to fit.
+    int rows = 0;
+    int cols = 0;
+    float cell_width = 0.0f;
+    float cell_height = 0.0f;
+    {
+      const std::unique_lock<std::mutex> lock = old.lock_screen();
+      rows = old.rows();
+      cols = old.cols();
+      cell_width = old.CELL_REAL_W;
+      cell_height = old.CELL_REAL_H;
+    }
+    console->set_cell_real_size(cell_width, cell_height);
+    console->resize(rows, cols);
+  }
+
+  sdSysData.TERMINAL_THREADS.insert(sdSysData.TERMINAL_THREADS.begin() + pos, std::move(console));
+  selected = pos;
+  if (count > 0)
+  {
+    start_change(sdSysData, CHANGE::OPENING);
+  }
+  return true;
+}
+
+void TERMINAL_SCREEN::close_console(system_data &sdSysData, int Pos)
+{
+  if (Pos < 0 || Pos >= (int)sdSysData.TERMINAL_THREADS.size())
+  {
+    return;
+  }
+
+  int &selected = sdSysData.PANEL_CONTROL.PANELS.TERMINAL_SELECTED;
+  const bool on_screen = Pos == selected;
+
+  std::unique_ptr<TERMINAL> gone = std::move(sdSysData.TERMINAL_THREADS[Pos]);
+  sdSysData.TERMINAL_THREADS.erase(sdSysData.TERMINAL_THREADS.begin() + Pos);
+
+  const int count = (int)sdSysData.TERMINAL_THREADS.size();
+  if (Pos < selected)
+  {
+    selected--;
+  }
+  else if (on_screen)
+  {
+    selected = Pos > 0 ? Pos - 1 : 0;               // the console to its left (or the first), as vtmux
+  }
+  selected = std::max(0, std::min(selected, count - 1));
+
+  if (on_screen && count > 0)
+  {
+    end_change();
+    gone->set_on_output(nullptr);
+    LEAVING = std::move(gone);
+    CLOSE_SIDE = Pos == 0 ? 1.0f : -1.0f;
+    start_change(sdSysData, CHANGE::CLOSING);
+  }
+}
+
+void TERMINAL_SCREEN::close_exited(system_data &sdSysData)
+{
+  for (int pos = (int)sdSysData.TERMINAL_THREADS.size() - 1; pos >= 0; pos--)
+  {
+    if (sdSysData.TERMINAL_THREADS[pos]->SHELL_EXITED)
+    {
+      close_console(sdSysData, pos);
+    }
+  }
 }
 
 void TERMINAL_SCREEN::selection_range(TEXT_PLACE &First, TEXT_PLACE &Last) const
@@ -1279,37 +1469,81 @@ void TERMINAL_SCREEN::display(system_data &sdSysData)
 
       // Alt and Left or Right: the console before or after, round and round (as in vtmux).
       const ImGuiIO &io = ImGui::GetIO();
-      if (io.KeyAlt && io.KeyCtrl == false && io.KeyShift == false)
+      if (io.KeyAlt && io.KeyCtrl == false && io.KeyShift == false && ASK.is_open() == false)
       {
         if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, false))
         {
-          selected = (selected + count - 1) % count;
+          turn_console(sdSysData, -1);
         }
         else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, false))
         {
-          selected = (selected + 1) % count;
+          turn_console(sdSysData, 1);
         }
+      }
+
+      // Opening or closing a console (see start_change).  Another one being selected meanwhile ends it.
+      const unsigned long time = sdSysData.PROGRAM_TIME.current_frame_time();
+      if (CHANGING != CHANGE::NONE &&
+          (CHANGE_PART.is_moving(time) == false || sdSysData.TERMINAL_THREADS[selected].get() != CHANGE_TO))
+      {
+        end_change();
       }
 
       // Only the consoles in view get a panel and are drawn: one, or two while sliding.
       const float place = slide_place(sdSysData);
-      const int first = std::max(0, (int)std::floor(place));
-      const int last = std::min(count - 1, (int)std::ceil(place));
-      SLIDING = place != (float)selected;
+      SLIDING = place != (float)selected || CHANGING != CHANGE::NONE;
 
       // The border is the program's own style (rasfled: SCREEN4::set_screen_default_colors).  The panel's background is made clear rather
       //  than left out with ImGuiWindowFlags_NoBackground: ImGui draws no border round a window with that flag.
       ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-      for (int pos = first; pos <= last; pos++)
+      auto panel = [&](const std::string &Name, float X, float Y, TERMINAL &Term)
       {
-        ImGui::SetCursorPos(ImVec2(std::round(((float)pos - place) * panel_size.x), 0.0f));
-        if (ImGui::BeginChild(("Console " + to_string(pos)).c_str(), panel_size, true,
-                            ImGuiWindowFlags_NoInputs | sdSysData.SCREEN_DEFAULTS.flags_c))
+        ImGui::SetCursorPos(ImVec2(std::round(X), std::round(Y)));
+        if (ImGui::BeginChild(Name.c_str(), panel_size, true, ImGuiWindowFlags_NoInputs | sdSysData.SCREEN_DEFAULTS.flags_c))
         {
           AREA = ImGui::GetContentRegionAvail();
-          display_terminal(sdSysData, *sdSysData.TERMINAL_THREADS[pos]);
+          display_terminal(sdSysData, Term);
         }
         ImGui::EndChild();
+      };
+
+      if (CHANGING == CHANGE::NONE)
+      {
+        const int first = std::max(0, (int)std::floor(place));
+        const int last = std::min(count - 1, (int)std::ceil(place));
+        for (int pos = first; pos <= last; pos++)
+        {
+          panel("Console " + to_string(pos), ((float)pos - place) * panel_size.x, 0.0f, *sdSysData.TERMINAL_THREADS[pos]);
+        }
+      }
+      else
+      {
+        // Two steps, as vtmux: the old one leaves, speeding up; then the new one arrives, slowing to a stop.
+        const float part = CHANGE_PART.value(time);
+        const bool leaving = part < 0.5f;
+        const float leave = std::pow(std::min(1.0f, part * 2.0f), 3.0f);
+        const float arrive = 1.0f - std::pow(1.0f - std::max(0.0f, part * 2.0f - 1.0f), 3.0f);
+
+        if (leaving && CHANGING == CHANGE::CLOSING)
+        {
+          panel("Console leaving", 0.0f, -leave * panel_size.y, *LEAVING);
+        }
+        else if (leaving)
+        {
+          for (int pos = 0; pos < count; pos++)
+          {
+            if (sdSysData.TERMINAL_THREADS[pos].get() == CHANGE_FROM)
+            {
+              panel("Console " + to_string(pos), -leave * panel_size.x, 0.0f, *CHANGE_FROM);
+            }
+          }
+        }
+        else
+        {
+          const float x = CHANGING == CHANGE::CLOSING ? CLOSE_SIDE * (1.0f - arrive) * panel_size.x : 0.0f;
+          const float y = CHANGING == CHANGE::OPENING ? -(1.0f - arrive) * panel_size.y : 0.0f;
+          panel("Console " + to_string(selected), x, y, *sdSysData.TERMINAL_THREADS[selected]);
+        }
       }
       ImGui::PopStyleColor();
     }
@@ -1361,10 +1595,7 @@ void TERMINAL_SCREEN::display(system_data &sdSysData)
                                           false, 
                                           RAS_RED, RAS_BLUE, sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON_TAB))
         {
-          auto new_terminal_ptr = std::make_unique<TERMINAL>();
-          new_terminal_ptr->create();
-          sdSysData.TERMINAL_THREADS.push_back(std::move(new_terminal_ptr));
-          sdSysData.PANEL_CONTROL.PANELS.TERMINAL_SELECTED = sdSysData.TERMINAL_THREADS.size() - 1;
+          ask_new_console(sdSysData);
         }
       }
 
@@ -1401,8 +1632,17 @@ void TERMINAL_SCREEN::display(system_data &sdSysData)
       ImGui::EndChild();
     }
 
+    // A question, over everything.  The keys are its own while it is up, and in the frame it is answered.
+    const bool asking = ASK.is_open();
+    const ImVec2 corner = ImGui::GetWindowPos();
+    answer_question(sdSysData, ImVec2(corner.x + panel_size.x * 0.5f, corner.y + panel_size.y * 0.5f));
+    if (asking || ASK.is_open())
+    {
+      ImGui::GetIO().InputQueueCharacters.clear();
+    }
+
     // Last, so that a console just selected by a button gets the keys.
-    if (sdSysData.TERMINAL_THREADS.size() > 0)
+    if (sdSysData.TERMINAL_THREADS.size() > 0 && asking == false && ASK.is_open() == false)
     {
       keyboard_terminal(sdSysData, *sdSysData.TERMINAL_THREADS[selected]);
     }

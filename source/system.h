@@ -55,6 +55,7 @@ struct SCREEN_DEFAULTS_STATE
   ImGuiWindowFlags flags_c = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                              ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar;
   ImVec2 SIZE_BUTTON_TAB = ImVec2(62.0f, 43.0f);    // (Narrower than rasfled's: nine tabs, Paste, Corpo and Theme fit the window.)
+  ImVec2 SIZE_BUTTON = ImVec2(75.0f, 75.0f);        // rasfled's (OK and Cancel).
 };
 
 // rasfled's message screen.  imterm has none: its messages go to stderr.
@@ -80,26 +81,6 @@ struct system_data
     TERMINAL_THREADS.back()->create();
     PANEL_CONTROL.PANELS.TERMINAL_SELECTED = (int)TERMINAL_THREADS.size() - 1;
     return *TERMINAL_THREADS.back();
-  }
-
-  // Take out the consoles whose shell has ended (as rasfled's main loop does).
-  void remove_exited_terminals()
-  {
-    for (int pos = (int)TERMINAL_THREADS.size() - 1; pos >= 0; pos--)
-    {
-      if (TERMINAL_THREADS[pos]->SHELL_EXITED)
-      {
-        TERMINAL_THREADS.erase(TERMINAL_THREADS.begin() + pos);
-        if (PANEL_CONTROL.PANELS.TERMINAL_SELECTED > pos)
-        {
-          PANEL_CONTROL.PANELS.TERMINAL_SELECTED--;
-        }
-      }
-    }
-    if (PANEL_CONTROL.PANELS.TERMINAL_SELECTED > (int)TERMINAL_THREADS.size() - 1)
-    {
-      PANEL_CONTROL.PANELS.TERMINAL_SELECTED = (int)TERMINAL_THREADS.size() - 1;
-    }
   }
 };
 

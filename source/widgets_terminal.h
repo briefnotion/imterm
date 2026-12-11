@@ -22,6 +22,7 @@
 #include <vector>
 #include <filesystem> // For std::filesystem::exists
 #include <functional>
+#include <memory>
 
 // Rasfled Includes
 #include "system.h"
@@ -30,6 +31,7 @@
 #include "animate.h"
 #include "cell_colors.h"
 #include "gesture.h"
+#include "ok_cancel.h"
 
 // IMGui Includes
 #include "imgui.h"
@@ -98,7 +100,11 @@ class TERMINAL_SCREEN
   // Hovered, Active: of the area behind the consoles.  Term: the selected console, nullptr when there is none.
   void pointer_terminal(system_data &sdSysData, TERMINAL *Term, bool Hovered, bool Active);
 
-  // imterm's own gestures.
+  // The console that many places along (-1: the one before, 1: the one after), round from either end.
+  void turn_console(system_data &sdSysData, int Step);
+
+  // imterm's own gestures.  A swipe left brings in the next console, right the one before; down makes a new one, up closes the one
+  //  on the screen (not the only one).
   void long_press(system_data &sdSysData);
   void swipe(system_data &sdSysData, POINTER_GESTURE::DIRECTION Way);
 
@@ -135,6 +141,29 @@ class TERMINAL_SCREEN
   // The keys, and the wheel when no program has the mouse, to the selected console.
   void keyboard_terminal(system_data &sdSysData, TERMINAL &Term);
 
+  // --- A console opening or closing, as vtmux shows it: in two steps ---
+  // Opening: the old console goes off to the left, then the new one comes down from the top.  Closing: the closed one drops off the
+  //  top, then the one that takes its place comes in from the side it was on.
+  enum class CHANGE { NONE, OPENING, CLOSING };
+  CHANGE        CHANGING = CHANGE::NONE;
+  ANIMATE_VALUE CHANGE_PART;                        // 0 to 1: the first half is the old one leaving, the second the new one arriving.
+  TERMINAL*     CHANGE_FROM = nullptr;              // Opening: the console that was on the screen.  (Only compared.)
+  TERMINAL*     CHANGE_TO = nullptr;                // The one arriving.  Another being selected ends the animation.
+  float         CLOSE_SIDE = -1.0f;                 // Closing: -1: its replacement comes from the left, 1: from the right.
+  std::unique_ptr<TERMINAL> LEAVING;                // The closed console, kept until it has gone off the screen.
+
+  // Making or closing one by hand (a swipe, "+") is asked about first (ok_cancel.h).  A shell that exits is not.
+  OK_CANCEL_BOX ASK;
+  TERMINAL*     ASK_TO_CLOSE = nullptr;             // The console the question is about (nullptr: it is about a new one).
+
+  void ask_new_console(system_data &sdSysData);
+  void ask_close_console(system_data &sdSysData);   // The one on the screen, unless it is the only one.
+  // The question, over Middle; does what was agreed to.
+  void answer_question(system_data &sdSysData, ImVec2 Middle);
+
+  void start_change(system_data &sdSysData, CHANGE What);
+  void end_change();
+
   // One console, drawn in the current window.
   void display_terminal(system_data &sdSysData, TERMINAL &Term);
 
@@ -146,6 +175,17 @@ class TERMINAL_SCREEN
 
   // Draw all changes to Panel.
   void display(system_data &sdSysData);
+
+  // A new console, to the right of the one on the screen, and selected.  False if there are nine already.
+  bool new_console(system_data &sdSysData);
+
+  // Take a console out; its shell is hung up (once it has gone from the screen).
+  void close_console(system_data &sdSysData, int Pos);
+
+  // Take out the consoles whose shell has ended.  Once a frame, from the main loop.
+  void close_exited(system_data &sdSysData);
+
+  const OK_CANCEL_BOX& question_box() const { return ASK; }
 
   // Whether the last frame drawn was part of a slide: the program should then draw every frame it can.
   bool is_sliding() const { return SLIDING; }

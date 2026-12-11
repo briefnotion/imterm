@@ -308,7 +308,7 @@ int main()
   while (!glfwWindowShouldClose(window))
   {
     // A console whose shell ended loses its tab.  The last one closes the window.
-    sdSysData.remove_exited_terminals();
+    terminal_screen.close_exited(sdSysData);
     if (sdSysData.TERMINAL_THREADS.empty())
     {
       break;
@@ -383,9 +383,12 @@ int main()
                  ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus);
     const size_t consoles_before = sdSysData.TERMINAL_THREADS.size();
     terminal_screen.display(sdSysData);
-    if (sdSysData.TERMINAL_THREADS.size() > consoles_before)     // "+" was pressed
+    if (sdSysData.TERMINAL_THREADS.size() > consoles_before)     // a new one ("+", or a swipe down)
     {
-      sdSysData.TERMINAL_THREADS.back()->set_on_output(wake);
+      for (auto &terminal : sdSysData.TERMINAL_THREADS)
+      {
+        terminal->set_on_output(wake);
+      }
     }
     ImGui::End();
 

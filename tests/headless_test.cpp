@@ -780,7 +780,9 @@ int main()
     run("clear; echo in_the_first_$((1))");
     click(450.0f, 300.0f);                                   // show the buttons
     button(1);                                               // "+", after tab 1
-    frames(30);
+    check(SD.TERMINAL_THREADS.size() == 1, "\"+\" asks before it makes a console");
+    press(ImGuiKey_Enter);
+    frames(90, 30);
     check(SD.TERMINAL_THREADS.size() == 2 && SD.PANEL_CONTROL.PANELS.TERMINAL_SELECTED == 1, "\"+\" opens a second console and shows it");
     run("echo in_the_second_$((2))");
     check(screen_text().find("in_the_second_2") != std::string::npos && screen_text().find("in_the_first_1") == std::string::npos,
@@ -793,7 +795,7 @@ int main()
     run("echo back_$((3))");
     check(screen_text().find("back_3") != std::string::npos, "and typing goes to it");
 
-    for (int i = (int)SD.TERMINAL_THREADS.size(); i < 9; i++) button(i);
+    for (int i = (int)SD.TERMINAL_THREADS.size(); i < 9; i++) { button(i); press(ImGuiKey_Enter); frames(60, 30); }
     check(SD.TERMINAL_THREADS.size() == 9, "nine consoles can be opened");
     button(9);                                               // where "+" would be: now Corpo
     check(SD.TERMINAL_THREADS.size() == 9, "and no tenth");
@@ -859,6 +861,137 @@ int main()
       press(ImGuiKey_Enter);
       frames(90, 30);
       check(screen_text().find("typed_while_2_sliding") != std::string::npos, "keys typed during a slide go to the console slid to");
+
+      // The consoles follow a swipe.
+      auto swipe = [&](float dx, float dy)
+      {
+        io.AddMousePosEvent(450.0f, 300.0f);                 frames(1, 10);
+        io.AddMouseButtonEvent(0, true);                     frames(1, 10);
+        io.AddMousePosEvent(450.0f + dx, 300.0f + dy);       frames(1, 10);
+        io.AddMouseButtonEvent(0, false);                    frames(60, 30);
+      };
+      swipe(200.0f, 0.0f);
+      check(selected == 8, "a swipe right selects the one before, round from the first to the last");
+      swipe(-200.0f, 0.0f);
+      check(selected == 0, "a swipe left the one after");
+
+      // Down makes a console, up closes one, each moving in two steps.
+      auto &consoles = SD.TERMINAL_THREADS;
+      swipe(0.0f, 200.0f);
+      check(consoles.size() == 9 && selected == 0, "a swipe down with nine consoles does nothing");
+
+      // Where the panel of this name is, from where a panel rests: false if there is none this frame.
+      auto where = [&](const std::string &name, ImVec2 &at)
+      {
+        const ImVec2 pad = ImGui::GetStyle().WindowPadding;
+        for (const ImGuiWindow *window : ImGui::GetCurrentContext()->Windows)
+        {
+          const std::string full = window->Name;
+          if (window->Active && full.find("/" + name + "_") != std::string::npos)
+          {
+            at = ImVec2(window->Pos.x - pad.x, window->Pos.y - pad.y);
+            return true;
+          }
+        }
+        return false;
+      };
+      auto start_swipe = [&](float dy)
+      {
+        io.AddMousePosEvent(450.0f, 300.0f);                 frames(1, 10);
+        io.AddMouseButtonEvent(0, true);                     frames(1, 10);
+        io.AddMousePosEvent(450.0f, 300.0f + dy);            frames(1, 10);
+        io.AddMouseButtonEvent(0, false);                    frames(1, 10);
+      };
+      auto runs_for = [&](int ms) { for (int t = 0; t < ms; t += 30) frames(1, 30); };
+      ImVec2 at;
+
+      TERMINAL *second = consoles[1].get();
+      auto asked = [&]()
+      {
+        ImVec2 unused;
+        for (const ImGuiWindow *window : ImGui::GetCurrentContext()->Windows)
+        {
+          if (window->Active && std::strstr(window->Name, "##ok_cancel") != nullptr) return true;
+        }
+        return false;
+      };
+      auto click_at = [&](ImVec2 place)
+      {
+        io.AddMousePosEvent(place.x, place.y);               frames(1, 10);
+        io.AddMouseButtonEvent(0, true);                     frames(1, 10);
+        io.AddMouseButtonEvent(0, false);                    frames(1, 10);
+      };
+      auto agree = [&]() { frames(3, 10); press(ImGuiKey_Enter); };
+
+      // Swiping up asks; Cancel, Esc, and keys and gestures meanwhile.
+      start_swipe(-200.0f);
+      frames(5, 10);
+      check(asked() && consoles.size() == 9, "a swipe up asks before it closes");
+      type("typed_at_the_question");
+      alt(ImGuiKey_RightArrow);
+      start_swipe(200.0f);
+      check(asked() && selected == 0 && consoles.size() == 9, "while asking, Alt and swipes do nothing");
+      click_at(ImVec2(450.0f, 60.0f));                       // beside the box
+      check(asked(), "nor does a click beside it");
+      click_at(SCREEN.question_box().CANCEL_MIDDLE);
+      frames(5);
+      check(asked() == false && consoles.size() == 9, "Cancel leaves everything as it was");
+      check(screen_text().find("typed_at_the_question") == std::string::npos, "and what was typed at it went nowhere");
+      start_swipe(-200.0f);
+      frames(3, 10);
+      press(ImGuiKey_Escape);
+      frames(5);
+      check(asked() == false && consoles.size() == 9, "Esc is Cancel too");
+      start_swipe(-200.0f);
+      frames(5, 10);
+      click_at(SCREEN.question_box().OK_MIDDLE);
+      check(consoles.size() == 8 && selected == 0 && consoles[0].get() == second, "OK closes the one on the screen");
+      runs_for(500);
+      check(where("Console leaving", at) && at.y < -20.0f && std::fabs(at.x) < 20.0f && where("Console 0", at) == false,
+            "first the closed one goes up and out, alone");
+      runs_for(400);
+      check(where("Console 0", at) && at.x > 20.0f && where("Console leaving", at) == false, "then the next comes in from the right");
+      runs_for(900);
+      check(where("Console 0", at) && std::fabs(at.x) < 20.0f && std::fabs(at.y) < 20.0f, "and comes to rest");
+      start_swipe(200.0f);
+      agree();
+      check(consoles.size() == 9 && selected == 1 && consoles[0].get() == second, "a swipe down puts a new console after the one shown");
+      runs_for(500);
+      check(where("Console 0", at) && at.x < -20.0f && where("Console 1", at) == false, "first the old one is pushed off to the left");
+      runs_for(400);
+      check(where("Console 1", at) && at.y < -20.0f && std::fabs(at.x) < 20.0f && where("Console 0", at) == false,
+            "then the new one comes down from the top");
+      runs_for(900);
+      check(where("Console 1", at) && std::fabs(at.y) < 20.0f, "and comes to rest");
+      type("clear; echo new_one_$((4+5))");
+      press(ImGuiKey_Enter);
+      frames(30, 30);
+      check(screen_text().find("new_one_9") != std::string::npos, "and the new shell works");
+
+      swipe(0.0f, -200.0f);
+      agree();
+      runs_for(1800);
+      check(consoles.size() == 8 && selected == 0 && consoles[0].get() == second, "closing a middle one shows the one to its left");
+
+      // A console whose shell exits goes the same way.
+      selected = 3;
+      frames(90, 30);
+      TERMINAL *left_of_it = consoles[2].get();
+      consoles[3]->send_command("exit\n");
+      for (int i = 0; i < 60 && !consoles[3]->SHELL_EXITED; i++) frames(1, 50);
+      SCREEN.close_exited(SD);
+      runs_for(500);
+      check(consoles.size() == 7 && consoles[selected].get() == left_of_it && where("Console leaving", at) && at.y < -20.0f && asked() == false,
+            "a console that exits on the screen goes up and out, without asking");
+      runs_for(1300);
+
+      // Choosing another one while it is moving ends it.
+      start_swipe(200.0f);
+      agree();
+      runs_for(300);
+      alt(ImGuiKey_RightArrow);
+      runs_for(2000);
+      check(consoles.size() == 8 && SCREEN.is_sliding() == false, "choosing another console during the movement ends it");
     }
 
     // The middle one of three closes: the tab goes, and the same console stays on the screen.
@@ -867,13 +1000,20 @@ int main()
     TERMINAL *third = SD.TERMINAL_THREADS[2].get();
     SD.TERMINAL_THREADS[1]->send_command("exit\n");
     for (int i = 0; i < 60 && !SD.TERMINAL_THREADS[1]->SHELL_EXITED; i++) frames(1, 50);
-    SD.remove_exited_terminals();
+    SCREEN.close_exited(SD);
     frames(3);
     check(SD.TERMINAL_THREADS.size() == 2 && &term() == third, "a console that exits loses its tab; the one shown stays shown");
   }
 
   while (SD.TERMINAL_THREADS.size() > 1) { SD.TERMINAL_THREADS.pop_back(); SD.PANEL_CONTROL.PANELS.TERMINAL_SELECTED = 0; }
   frames(3);
+  {
+    io.AddMousePosEvent(450.0f, 400.0f);                 frames(1, 10);
+    io.AddMouseButtonEvent(0, true);                     frames(1, 10);
+    io.AddMousePosEvent(450.0f, 200.0f);                 frames(1, 10);
+    io.AddMouseButtonEvent(0, false);                    frames(5);
+    check(SD.TERMINAL_THREADS.size() == 1, "a swipe up does not close the only console");
+  }
   io.AddKeyEvent(ImGuiMod_Ctrl, true);          // clear whatever is on the command line
   press(ImGuiKey_U);
   io.AddKeyEvent(ImGuiMod_Ctrl, false);
@@ -882,7 +1022,7 @@ int main()
   press(ImGuiKey_Enter);
   for (int i = 0; i < 60 && !term().SHELL_EXITED; i++) frames(1, 50);
   check(term().SHELL_EXITED, "typing exit ends the shell");
-  SD.remove_exited_terminals();
+  SCREEN.close_exited(SD);
   frames(3);
   check(SD.TERMINAL_THREADS.empty(), "the last console going leaves none (the program closes)");
 
