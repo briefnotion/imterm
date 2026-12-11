@@ -21,12 +21,13 @@
 #include <thread>
 #include <vector>
 #include <filesystem> // For std::filesystem::exists
+#include <functional>
 
 // Rasfled Includes
 #include "system.h"
 #include "screen4_helper.h"
-#include <functional>
 #include "widgets.h"
+#include "animate.h"
 #include "cell_colors.h"
 
 // IMGui Includes
@@ -45,17 +46,29 @@ class TERMINAL_SCREEN
   TIMED_IS_READY  CURSOR_BLINK;
   bool            CURSOR_ON = false;
 
-  // Buttons (imterm: Corpo and Theme)
+  // Buttons
   TIMED_IS_READY SHOW_BUTTONS_TIMER;
   bool SHOW_BUTTONS = false;
-  // (imterm: single instance.  rasfled's tab buttons for several terminals are gone.)
+  vector<BUTTON_TOGGLE_COLOR> BC_TERMINAL_SELECT_BUTTONS;
+#ifdef TERMINAL_THEME_BUTTONS
+  BUTTON_TOGGLE_COLOR BC_CORPO;               // (imterm: rasfled switches corpo mode from its own panels.)
+#endif
 
-  // The room the terminal has, set by display() for display_terminal().
+  // The room for text in a console panel, set by display() for display_terminal().
   ImVec2 AREA = ImVec2(0.0f, 0.0f);
+
+  // Sliding between consoles (as vtmux does it).  The consoles sit side by side in a row, in tab order, and the view is a place on that
+  //  row: 1.0 is the second console, 1.4 is part of the way to the third.
+  ANIMATE_VALUE SLIDE;                  // The place on the row.
+  bool          SLIDE_STARTED = false;  // (false until the first console has been shown)
+  int           SLIDE_COUNT = 0;        // How many consoles there were.
+  bool          SLIDING = false;
+
+  // Where the view is this frame.  Starts a slide when another console has been selected.
+  float slide_place(system_data &sdSysData);
 
 
   // Corpo mode: the colors of this frame, and the fade into and out of it (see corpo_colors.h).
-  BUTTON_TOGGLE_COLOR BC_CORPO;
   CORPO_PALETTE CORPO;
   NEO_COLOR CORPO_FADE;
 
@@ -69,12 +82,23 @@ class TERMINAL_SCREEN
   void draw_rows(system_data &sdSysData, TERMINAL &Term, ImVec2 Origin, float Cell_W, float Cell_H, int Rows, int Cols,
                  const std::function<void()> &Between_Backgrounds_And_Letters);
 
+  // The keys and the mouse wheel, to the selected console.
+  void keyboard_terminal(system_data &sdSysData, TERMINAL &Term);
+
+  // One console, drawn in the current window.
   void display_terminal(system_data &sdSysData, TERMINAL &Term);
 
   public:  
 
+  // The rest of the console's fonts: half-width katakana merged into FONT_CONSOLE, and its bold, italic and bold italic.  Call right
+  //  after FONT_CONSOLE (and what is merged into it) has been added, Size being its size.  A font that is not installed is left out.
+  static void load_fonts(system_data &sdSysData, float Size);
+
   // Draw all changes to Panel.
   void display(system_data &sdSysData);
+
+  // Whether the last frame drawn was part of a slide: the program should then draw every frame it can.
+  bool is_sliding() const { return SLIDING; }
 
 };
 // ---------------------------------------------------------------------------------------

@@ -2,14 +2,15 @@
 
 **Alpha (0.2.0-alpha).**  It runs, but it is early: expect rough edges and missing features (see *Not done yet*).
 
-A terminal emulator drawn with [Dear ImGui](https://github.com/ocornut/imgui).  One window, one terminal, one shell.
+A terminal emulator drawn with [Dear ImGui](https://github.com/ocornut/imgui).  One window, up to nine terminals in tabs.
 
 - A real terminal: bash (or `$SHELL`) on a pty, a VT/xterm-style parser and screen (from [vtmux](https://github.com/briefnotion/vtmux)),
   UTF-8, wide characters, 256-color and 24-bit color, the alternate screen, scrollback (mouse wheel, `Shift+PageUp`...), a resizable window.
 - **ReGIS vector graphics** (as the VT340 had): programs such as [vtweather](https://github.com/briefnotion/vtweather) and
   [vtshow](https://github.com/briefnotion/vtshow) draw maps and scenes with lines, in the window, over the text.
 - **Color:** the cells' own colors, bold, italic, underline and the rest.  **Corpo mode** shows only white, a theme color and black.
-- It started as the console of **rasfled2**, taken out on its own, and is meant to go back into rasfled when it is good.
+- **Tabs**, as in rasfled2: click the terminal to show them.  `Alt+Left` and `Alt+Right` slide from one to the next, as in vtmux.
+- It started as the console of **rasfled2**, taken out on its own, and went back into rasfled as its console.
   This is **generation 3**: vtmux's parser and screen, inside rasfled's widget structure.
 
 ## Quick start
@@ -35,6 +36,17 @@ Environment: `IMTERM_CORPO=red` (or another color) starts in corpo mode.  `IMTER
 XWayland: GLFW 3.4's Wayland backend crashes in `glfwTerminate` when the window closes).  `IMTERM_EXIT_AFTER_FRAMES=N` closes the window
 after N frames (for tests).
 
+Tabs: a click on the terminal shows the buttons (they go away again after 30 seconds): a number for each console, `+` for a new
+one (nine at most), then *Corpo* and *Theme*.  A console whose shell exits loses its tab; the last one closes the window.  The
+buttons lie over the top lines of text, and in a narrow window the right-hand ones are cut off.
+
+Sliding (from [vtmux](https://github.com/briefnotion/vtmux)): the consoles sit side by side in a row, in tab order.  `Alt+Left` and
+`Alt+Right` go to the one before or after, and round from either end to the other; a tab button or `+` slides there too.  One console
+takes a second, a longer way up to two, fast at first and slowing to a stop.  Only the one or two in view are drawn, each in its own bordered child
+panel.
+Keys typed during a slide go to the console being slid to.  A console that closes is replaced at once, without a slide.  Because
+imterm takes `Alt+Left` and `Alt+Right`, programs do not get them (`Ctrl+Left` / `Ctrl+Right` still move by words in bash).
+
 Keys: the mouse wheel and `Shift+PageUp`, `Shift+PageDown`, `Shift+Home`, `Shift+End` look back through the scrollback; typing returns to the live screen.
 
 ## Layout
@@ -46,8 +58,9 @@ Keys: the mouse wheel and `Shift+PageUp`, `Shift+PageDown`, `Shift+Home`, `Shift
 | `engine/tests/` | vtmux | vtmux's tests for those files, unchanged: `engine/tests/run_tests.sh` |
 | `source/terminal.cpp`, `.h` | new | `TERMINAL`: the shell on a pty, the reader thread, the lock, the size.  Same public face as rasfled's (`create`, `send_command`, `get_mutex`, `get_line_text`, `SHELL_EXITED`, `PLOT`...) |
 | `source/regis_plot.h`, `regis_draw.h` | rasfled2, unchanged | ReGIS vector shapes, kept in step with the text through the emulator's listener |
-| `source/widgets_terminal.cpp`, `.h` | rasfled2, edited | the ImGui widget: one entry (`display`), layered drawing.  Tabs removed; the grid now follows the window |
-| `source/system.h`, `widgets.h`, `screen4_helper.*` | small stand-ins | what the widget uses, same names as rasfled |
+| `source/animate.h` | new, goes with the widget | `ANIMATE_VALUE`: a number that moves to a new value over a set time, "whoosh and stop" or straight, timed by the clock.  Anything can use it |
+| `source/widgets_terminal.cpp`, `.h` | shared with rasfled2 | the ImGui widget: one entry (`display`), the tabs, layered drawing.  Written to be copied into rasfled2 as it is: what only imterm has (*Corpo*, *Theme*) is inside `TERMINAL_THEME_BUTTONS` |
+| `source/system.h`, `widgets.h`, `screen4_helper.*` | small stand-ins | what the widget uses, same names as rasfled (the consoles are the list `TERMINAL_THREADS`) |
 | `source/main.cpp` | new | GLFW window, fonts, frame loop |
 | `legacy_rasfled/` | rasfled2 (9ca4f62) | the old hand-written terminal engine.  Not built.  Kept for reference |
 | `tests/` | new | headless check: real bash, real widget, real vtweather if built, no window |
@@ -97,6 +110,12 @@ the plain one; if missing, the plain font is used.
 
 Not done: a per-pixel treatment (dithering, palette limits, scanlines) would need the text-to-bitmap approach; `resolve_cell_style` would
 be shared by it.
+
+## Look
+
+ImGui's windows, panels and buttons are colored by rasfled's `SCREEN4::set_screen_default_colors` (`source/screen4.cpp`), applied at
+the start and while colors fade, with rasfled's rounded corners.  Panel borders are its dim background blue (the theme's shade in
+corpo mode).
 
 ## Corpo mode
 

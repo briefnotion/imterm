@@ -15,7 +15,94 @@
 #include "widgets_terminal.h"
 #include "regis_draw.h"
 
+#include <cmath>
+#include <fstream>
+#include <iostream>
+
 // ---------------------------------------------------------------------------------------
+// Fonts
+
+// What the bold and italic console fonts hold: Latin, Greek, punctuation, box drawing and blocks.  Less than FONT_CONSOLE, on purpose:
+//  before ImGui 1.92 every font of the program is drawn into one texture, and a Pi 3 cannot make one taller than 2048 pixels.  Loading
+//  these three with all of the console's characters needed 4096, and no text at all would have shown.  A character not listed here is
+//  drawn with FONT_CONSOLE.
+static const ImWchar CONSOLE_VARIANT_RANGES[] =
+{
+  0x0020, 0x00FF,       // Basic Latin
+  0x0370, 0x03FF,       // Greek
+  0x2000, 0x206F,       // General Punctuation
+  0x2500, 0x259F,       // Box Drawing, Block Elements
+  0,
+};
+
+static bool console_variant_has(char32_t Code_Point)
+{
+#if IMGUI_VERSION_NUM >= 19200
+  // (From ImGui 1.92 the fonts load characters as they are used: there is no texture to keep small.)
+  (void)Code_Point;
+  return true;
+#else
+  for (int i = 0; CONSOLE_VARIANT_RANGES[i] != 0; i += 2)
+  {
+    if (Code_Point >= CONSOLE_VARIANT_RANGES[i] && Code_Point <= CONSOLE_VARIANT_RANGES[i + 1])
+    {
+      return true;
+    }
+  }
+  return false;
+#endif
+}
+
+void TERMINAL_SCREEN::load_fonts(system_data &sdSysData, float Size)
+{
+  ImGuiIO &io = ImGui::GetIO();
+
+  // Half-width katakana (matrix screens), from Noto Sans CJK, made as wide as one cell.  Only those 63 characters.
+  static const ImWchar katakana_ranges[] = { 0xFF61, 0xFF9F, 0 };
+  static std::vector<char> katakana_font;       // (ImGui reads from it while it builds, and may again: it is kept.)
+  const char *katakana_path = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc";
+
+  if (std::filesystem::exists(katakana_path))
+  {
+    std::ifstream file(katakana_path, std::ios::binary);
+    katakana_font.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+  }
+
+  if (katakana_font.empty())
+  {
+    sdSysData.SCREEN_COMMS.printw("[Warning] NotoSansCJK not found. Used for console katakana.");
+    sdSysData.SCREEN_COMMS.printw("  To Install: sudo apt install fonts-noto-cjk");
+    std::cerr << "[Warning] NotoSansCJK not found.  To Install: sudo apt install fonts-noto-cjk" << std::endl;
+  }
+  else
+  {
+    io.Fonts->Build();    // The width of "A" is needed.
+    const float mono_width = sdSysData.PANEL_CONTROL.FONT_CONSOLE->CalcTextSizeA(Size, FLT_MAX, 0.0f, "A").x;
+
+    ImFontConfig config;
+    config.MergeMode = true;                    // into the last font added: FONT_CONSOLE
+    config.GlyphMinAdvanceX = mono_width;
+    config.GlyphMaxAdvanceX = mono_width;
+    config.FontDataOwnedByAtlas = false;
+    config.FontNo = 0;                          // Noto Sans CJK JP
+    io.Fonts->AddFontFromMemoryTTF(katakana_font.data(), (int)katakana_font.size(), Size, &config, katakana_ranges);
+  }
+
+  auto load = [&](const char *Path) -> ImFont*
+  {
+    if (std::filesystem::exists(Path) == false)
+    {
+      return nullptr;
+    }
+    return io.Fonts->AddFontFromFileTTF(Path, Size, nullptr, CONSOLE_VARIANT_RANGES);
+  };
+
+  sdSysData.PANEL_CONTROL.FONT_CONSOLE_BOLD        = load("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf");
+  sdSysData.PANEL_CONTROL.FONT_CONSOLE_ITALIC      = load("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Oblique.ttf");
+  sdSysData.PANEL_CONTROL.FONT_CONSOLE_BOLD_ITALIC = load("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-BoldOblique.ttf");
+
+  io.Fonts->Build();
+}
 
 // ---------------------------------------------------------------------------------------
 
@@ -58,14 +145,14 @@ void TERMINAL_SCREEN::draw_rows(system_data &sdSysData, TERMINAL &Term, ImVec2 O
   {
     std::vector<TERMINAL_CELL> &row_cells = ALL_CELLS[(size_t)row];
     std::vector<CELL_STYLE> &row_styles = ALL_STYLES[(size_t)row];
-    Term.get_row(row, CURSOR_ON, row_cells);
+    Term.get_row(row, CURSOR_ON && SLIDING == false, row_cells);
     const int cols = std::min(Cols, (int)row_cells.size());
     const float y = Origin.y + (float)row * Cell_H;
 
     row_styles.resize((size_t)cols);
     for (int col = 0; col < cols; col++)
     {
-      row_styles[(size_t)col] = resolve_cell_style_corpo(row_cells[(size_t)col], own_text_color, CURSOR_ON, corpo);
+      row_styles[(size_t)col] = resolve_cell_style_corpo(row_cells[(size_t)col], own_text_color, CURSOR_ON && SLIDING == false, corpo);
     }
 
     // Backgrounds: one rectangle for each run of cells with the same one.
@@ -115,12 +202,14 @@ void TERMINAL_SCREEN::draw_rows(system_data &sdSysData, TERMINAL &Term, ImVec2 O
       const CELL_STYLE &style = row_styles[(size_t)col];
       const int start = col;
       bool ink = false;
+      const bool in_variants = console_variant_has(row_cells[(size_t)col].CH);
       RUN_TEXT.clear();
 
       while (col < cols)
       {
         const TERMINAL_CELL &cell = row_cells[(size_t)col];
-        if ((cell.ATTRS & vtmux::ATTR_WIDE_TAIL) || row_styles[(size_t)col].same_text_style(style) == false)
+        if ((cell.ATTRS & vtmux::ATTR_WIDE_TAIL) || row_styles[(size_t)col].same_text_style(style) == false ||
+            ((style.BOLD || style.ITALIC) && console_variant_has(cell.CH) != in_variants))
         {
           break;
         }
@@ -149,7 +238,7 @@ void TERMINAL_SCREEN::draw_rows(system_data &sdSysData, TERMINAL &Term, ImVec2 O
 
       if (ink)
       {
-        list->AddText(font_for(style), Cell_H, ImVec2(x0, y), style.FG, RUN_TEXT.c_str(), RUN_TEXT.c_str() + RUN_TEXT.size());
+        list->AddText(in_variants ? font_for(style) : sdSysData.PANEL_CONTROL.FONT_CONSOLE, Cell_H, ImVec2(x0, y), style.FG, RUN_TEXT.c_str(), RUN_TEXT.c_str() + RUN_TEXT.size());
       }
       if (style.UNDERLINE)
       {
@@ -213,7 +302,7 @@ static std::string terminal_modified_key(const std::string &Sequence, bool Shift
 
 // ---------------------------------------------------------------------------------------
 
-void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
+void TERMINAL_SCREEN::keyboard_terminal(system_data &sdSysData, TERMINAL &Term)
 {
   // Disable main program terminal input:
   sdSysData.PANEL_CONTROL.console_disable();
@@ -292,6 +381,9 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
       const char* right_seq = app_cursor_mode ? "\x1BOC" : "\x1B[C";
       const char* left_seq  = app_cursor_mode ? "\x1BOD" : "\x1B[D";
 
+      // Alt and Left or Right change consoles (see display()), and are not sent to the shell.
+      const bool console_keys = ImGui::GetIO().KeyAlt && ImGui::GetIO().KeyCtrl == false && ImGui::GetIO().KeyShift == false;
+
       // --- Arrow Keys for Navigation (Prioritized 1) ---
       if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true))
       {
@@ -301,11 +393,11 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
       {
         command_to_send = down_seq;
       }
-      else if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true))
+      else if (console_keys == false && ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true))
       {
         command_to_send = left_seq;
       }
-      else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, true))
+      else if (console_keys == false && ImGui::IsKeyPressed(ImGuiKey_RightArrow, true))
       {
         command_to_send = right_seq;
       }
@@ -461,6 +553,10 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
     }
   }
 
+}
+
+void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
+{
   // Create terminal screen window
   //ImGui::BeginChild("Terminal", ImVec2(working_area.z, working_area.w), true, sdSysData.SCREEN_DEFAULTS.flags_c);
   {
@@ -497,12 +593,12 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
       const std::unique_lock<std::mutex> lock = Term.lock_screen();
 
       {
-        ImVec2 start_position = ImVec2(0.0f,0.0f);
+        ImVec2 start_position = ImGui::GetCursorStartPos();    // (inside the border)
         ImGui::PushFont(sdSysData.PANEL_CONTROL.FONT_CONSOLE);
 
         // The height of a row is the console font's.
 #if IMGUI_VERSION_NUM >= 19200
-        const float font_height = ImGui::GetFontSize();  // (imterm: ImFont::FontSize is gone from ImGui 1.92 on.)
+        const float font_height = ImGui::GetFontSize();  // (ImFont::FontSize is gone from ImGui 1.92 on.)
 #else
         const float font_height = ImGui::GetFont()->FontSize;
 #endif
@@ -516,7 +612,7 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
         //  the rounding is lost in it.  Otherwise the graphics are wider than the text.)
         const float cell_width = ImGui::CalcTextSize(std::string(100, 'M').c_str()).x / 100.0f;
 
-        // (imterm: the terminal was told the size of a cell, and the grid was fitted to the window, above.)
+        // (The terminal was told the size of a cell, and the grid was fitted to the window, above.)
         const int term_rows = Term.rows();
         const int term_cols = Term.cols();
 
@@ -616,6 +712,33 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
 
 }
 
+float TERMINAL_SCREEN::slide_place(system_data &sdSysData)
+{
+  // vtmux's times: one console takes SLIDE_STEP_MS; several take longer, up to twice that; the rest of a step less, down to 0.3 of it.
+  static const float SLIDE_STEP_MS = 1000.0f;
+
+  const int count = (int)sdSysData.TERMINAL_THREADS.size();
+  const int selected = sdSysData.PANEL_CONTROL.PANELS.TERMINAL_SELECTED;
+  const unsigned long time = sdSysData.PROGRAM_TIME.current_frame_time();
+
+  if (SLIDE_STARTED == false || count < SLIDE_COUNT)
+  {
+    // The first frame, or a console closed and the row changed: no slide.
+    SLIDE.set((float)selected);
+    SLIDE_STARTED = true;
+  }
+  else if ((float)selected != SLIDE.target())
+  {
+    // Whoosh and stop (see animate.h).  A slide under way carries on from where it is.
+    const float steps = std::fabs((float)selected - SLIDE.value(time));
+    SLIDE.move_to(time, (float)selected,
+                  SLIDE_STEP_MS * (steps <= 1.0f ? std::max(0.3f, steps) : std::min(2.0f, 1.0f + 0.25f * (steps - 1.0f))));
+  }
+  SLIDE_COUNT = count;
+
+  return SLIDE.value(time);
+}
+
 void TERMINAL_SCREEN::display(system_data &sdSysData)
 {
   /*
@@ -638,15 +761,11 @@ void TERMINAL_SCREEN::display(system_data &sdSysData)
   ImVec4 working_area = get_working_area();
   
   ImGui::BeginChild("Terminal", ImVec2(working_area.z, working_area.w), false,
-                  ImGuiWindowFlags_NoNavInputs | ImGuiWindowFlags_NoNavFocus | sdSysData.SCREEN_DEFAULTS.flags_c);
+                  ImGuiWindowFlags_NoNavInputs | ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoScrollWithMouse |
+                  sdSysData.SCREEN_DEFAULTS.flags_c);
 
   {
-    // The buttons are drawn over everything else, ReGIS graphics included: they are
-    //  submitted first, on channel 1, and the text and graphics after, on channel 0.
-    ImDrawList *terminal_draw_list = ImGui::GetWindowDrawList();
-    terminal_draw_list->ChannelsSplit(2);
-    terminal_draw_list->ChannelsSetCurrent(1);
-
+    // Under everything: a click shows the buttons.  (The console panels take no mouse, so the click reaches this.)
     ImGui::SetCursorPos(ImVec2(0,0));
     if (SHOW_BUTTONS == false)
     {
@@ -664,12 +783,101 @@ void TERMINAL_SCREEN::display(system_data &sdSysData)
       }
     }
 
+    // A console panel fills the room, with a border; what is in it stands in from the border by the window padding.
+    const ImVec2 panel_size = ImVec2(working_area.z, working_area.w);
+    const ImVec2 inset = ImGui::GetStyle().WindowPadding;
+
+    int &selected = sdSysData.PANEL_CONTROL.PANELS.TERMINAL_SELECTED;
+    const int count = (int)sdSysData.TERMINAL_THREADS.size();
+
+    if (count > 0)
+    {
+      // (Consoles whose shell ended are taken out of the list by main, so the number may point past the end.)
+      selected = std::max(0, std::min(selected, count - 1));
+
+      // Alt and Left or Right: the console before or after, round and round (as in vtmux).
+      const ImGuiIO &io = ImGui::GetIO();
+      if (io.KeyAlt && io.KeyCtrl == false && io.KeyShift == false)
+      {
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, false))
+        {
+          selected = (selected + count - 1) % count;
+        }
+        else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, false))
+        {
+          selected = (selected + 1) % count;
+        }
+      }
+
+      // Only the consoles in view get a panel and are drawn: one, or two while sliding.
+      const float place = slide_place(sdSysData);
+      const int first = std::max(0, (int)std::floor(place));
+      const int last = std::min(count - 1, (int)std::ceil(place));
+      SLIDING = place != (float)selected;
+
+      // The border is the program's own style (rasfled: SCREEN4::set_screen_default_colors).  The panel's background is made clear rather
+      //  than left out with ImGuiWindowFlags_NoBackground: ImGui draws no border round a window with that flag.
+      ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+      for (int pos = first; pos <= last; pos++)
+      {
+        ImGui::SetCursorPos(ImVec2(std::round(((float)pos - place) * panel_size.x), 0.0f));
+        if (ImGui::BeginChild(("Console " + to_string(pos)).c_str(), panel_size, true,
+                            ImGuiWindowFlags_NoInputs | sdSysData.SCREEN_DEFAULTS.flags_c))
+        {
+          AREA = ImGui::GetContentRegionAvail();
+          display_terminal(sdSysData, *sdSysData.TERMINAL_THREADS[pos]);
+        }
+        ImGui::EndChild();
+      }
+      ImGui::PopStyleColor();
+    }
+
+    // The buttons are in a panel of their own, over the consoles, ReGIS graphics included.
     if (SHOW_BUTTONS)
     {
-      // imterm: no terminal tabs, there is one terminal.
-      ImGui::SetCursorPos(ImVec2(0.0f, 0.0f));
+      ImGui::SetCursorPos(inset);
+      ImGui::BeginChild("Console Buttons", ImVec2(panel_size.x - inset.x * 2.0f, sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON_TAB.y), false,
+                        ImGuiWindowFlags_NoNavInputs | ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoBackground |
+                        ImGuiWindowFlags_NoScrollWithMouse | sdSysData.SCREEN_DEFAULTS.flags_c);
+      while (BC_TERMINAL_SELECT_BUTTONS.size() > sdSysData.TERMINAL_THREADS.size() + 1)
+      {
+        BC_TERMINAL_SELECT_BUTTONS.pop_back();
+      }
 
-      // Corpo mode, and its theme color.  (rasfled sets these from its own panels; these two buttons are imterm's.)
+      while (BC_TERMINAL_SELECT_BUTTONS.size() < sdSysData.TERMINAL_THREADS.size() + 1)
+      {
+        BUTTON_TOGGLE_COLOR tmp_terminal_button;
+        BC_TERMINAL_SELECT_BUTTONS.push_back(tmp_terminal_button);
+      }
+
+      ImGui::SetCursorPos(ImVec2(0.0f, 0.0f));
+      for (int pos = 0; pos < (int)sdSysData.TERMINAL_THREADS.size(); pos++)
+      {
+        if (BC_TERMINAL_SELECT_BUTTONS[pos].button_toggle_color(sdSysData, to_string(pos + 1), to_string(pos + 1), 
+                                                    sdSysData.PANEL_CONTROL.PANELS.TERMINAL_SELECTED == pos, 
+                                                    RAS_RED, RAS_BLUE, sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON_TAB))
+        {
+          sdSysData.PANEL_CONTROL.PANELS.TERMINAL_SELECTED = pos;
+        }
+        ImGui::SameLine();
+      }
+      
+      if (sdSysData.TERMINAL_THREADS.size() < 9)
+      {
+        if (BC_TERMINAL_SELECT_BUTTONS[sdSysData.TERMINAL_THREADS.size()].button_toggle_color(sdSysData, "+", "+", 
+                                          false, 
+                                          RAS_RED, RAS_BLUE, sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON_TAB))
+        {
+          auto new_terminal_ptr = std::make_unique<TERMINAL>();
+          new_terminal_ptr->create();
+          sdSysData.TERMINAL_THREADS.push_back(std::move(new_terminal_ptr));
+          sdSysData.PANEL_CONTROL.PANELS.TERMINAL_SELECTED = sdSysData.TERMINAL_THREADS.size() - 1;
+        }
+      }
+
+#ifdef TERMINAL_THEME_BUTTONS
+      // Corpo mode, and its theme color.  (imterm's two buttons; rasfled sets these from its own panels.)
+      ImGui::SameLine();
       if (BC_CORPO.button_toggle_color(sdSysData, "Corpo", "Normal",
                                         sdSysData.PANEL_CONTROL.COLOR_SELECT.void_color_v(),
                                         RAS_RED, RAS_BLUE, sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON_TAB))
@@ -687,14 +895,16 @@ void TERMINAL_SCREEN::display(system_data &sdSysData)
           sdSysData.PANEL_CONTROL.COLOR_SELECT.void_color_set(sdSysData.PROGRAM_TIME.current_frame_time(), next);
         }
       }
+#endif
+
+      ImGui::EndChild();
     }
 
-    terminal_draw_list->ChannelsSetCurrent(0);
-
-    AREA = ImVec2(working_area.z, working_area.w);
-    display_terminal(sdSysData, sdSysData.TERMINAL_THREAD);
-
-    terminal_draw_list->ChannelsMerge();
+    // Last, so that a console just selected by a button gets the keys.
+    if (sdSysData.TERMINAL_THREADS.size() > 0)
+    {
+      keyboard_terminal(sdSysData, *sdSysData.TERMINAL_THREADS[selected]);
+    }
 
     ImGui::EndChild();
   }

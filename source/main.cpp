@@ -1,7 +1,7 @@
 // ***************************************************************************************
 //  imterm : a terminal emulator drawn with Dear ImGui.
 //
-//  One window, one terminal.  The terminal itself (terminal.cpp, regis_plot.h, regis_draw.h)
+//  One window, up to nine consoles in tabs.  The terminal itself (terminal.cpp, regis_plot.h, regis_draw.h)
 //  and its ImGui widget (widgets_terminal.cpp) come from rasfled2 and are kept in the same
 //  structure, so that when imterm is good it can go back into rasfled.
 //  What is new here is only this file: the window, the fonts and the frame loop.
@@ -27,6 +27,7 @@
 #include "imgui_impl_opengl3.h"
 
 #include "system.h"
+#include "screen4.h"
 #include "screen4_helper.h"
 #include "widgets_terminal.h"
 
@@ -248,10 +249,10 @@ int main()
   sdSysData.PANEL_CONTROL.FONT_CONSOLE_ITALIC = load_console_variant(io, "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Oblique.ttf", CONSOLE_FONT_SIZE);
   sdSysData.PANEL_CONTROL.FONT_CONSOLE_BOLD_ITALIC = load_console_variant(io, "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-BoldOblique.ttf", CONSOLE_FONT_SIZE);
 
-  // Start the shell.  New output wakes the loop below.
+  // Start the first shell.  New output, from any console, wakes the loop below.
   std::atomic<bool> new_output{false};
-  sdSysData.TERMINAL_THREAD.set_on_output([&new_output]() { new_output = true; glfwPostEmptyEvent(); });
-  sdSysData.TERMINAL_THREAD.create();
+  const auto wake = [&new_output]() { new_output = true; glfwPostEmptyEvent(); };
+  sdSysData.add_terminal().set_on_output(wake);
 
   // Colors, as rasfled starts them.  The corpo theme color: IMTERM_CORPO=red (or orange, yellow, green, cyan, blue, purple, pink, white,
   //  grey, or RRGGBB) starts in corpo mode with it; otherwise it is red, and the Corpo button switches the mode on.
@@ -269,6 +270,17 @@ int main()
     }
   }
 
+  // The look of rasfled's windows and panels: its colors, and the shapes SCREEN4::create sets with them.
+  SCREEN4 screen4;
+  screen4.set_screen_default_colors(sdSysData);
+  {
+    ImGuiStyle &style = ImGui::GetStyle();
+    style.WindowRounding = 8.0f;
+    style.FrameRounding = 8.0f;
+    style.ChildRounding = 8.0f;
+    style.ScrollbarSize = 20.0f;
+  }
+
   TERMINAL_SCREEN terminal_screen;
   bool window_fitted = false;
   const ImVec4 clear_color = ImVec4(0.0f, 0.0f, 0.0f, 1.0f);
@@ -282,7 +294,10 @@ int main()
   //                                                            (the color fades take 2 seconds);
   //   nothing happening:                                       the loop sleeps, waking every IDLE_WAIT for the blinking cursor,
   //                                                            and at once for input or output.
+  //  While consoles slide, every frame of the screen is drawn (the screen's own rate paces it: SwapInterval above); the
+  //  SLIDE_LIMIT is only for where there is no screen to wait for.
   const double FRAMES_PER_SECOND = 30.0;
+  const double SLIDE_LIMIT = 250.0;
   const double STAY_AWAKE = 2.5;
   const double IDLE_WAIT = 0.125;
   double awake_until = glfwGetTime() + STAY_AWAKE;
@@ -290,8 +305,15 @@ int main()
   int last_width = 0;
   int last_height = 0;
 
-  while (!glfwWindowShouldClose(window) && !sdSysData.TERMINAL_THREAD.SHELL_EXITED)
+  while (!glfwWindowShouldClose(window))
   {
+    // A console whose shell ended loses its tab.  The last one closes the window.
+    sdSysData.remove_exited_terminals();
+    if (sdSysData.TERMINAL_THREADS.empty())
+    {
+      break;
+    }
+
     if (frames_left >= 0 && frames_left-- == 0)
     {
       glfwSetWindowShouldClose(window, GLFW_TRUE);
@@ -300,7 +322,7 @@ int main()
 
     if (glfwGetTime() < awake_until || frames_left >= 0)
     {
-      const double wait = last_frame + 1.0 / FRAMES_PER_SECOND - glfwGetTime();
+      const double wait = last_frame + 1.0 / (terminal_screen.is_sliding() ? SLIDE_LIMIT : FRAMES_PER_SECOND) - glfwGetTime();
       if (wait > 0.0)
       {
         std::this_thread::sleep_for(std::chrono::duration<double>(wait));
@@ -329,6 +351,10 @@ int main()
 
     sdSysData.PROGRAM_TIME.update_frame_time();
     sdSysData.PANEL_CONTROL.COLOR_SELECT.set_frame_time(sdSysData.PROGRAM_TIME.current_frame_time());   // (as SCREEN4::draw does)
+    if (sdSysData.PANEL_CONTROL.COLOR_SELECT.neo_color_is_changing())      // (as SCREEN4::draw does)
+    {
+      screen4.set_screen_default_colors(sdSysData);
+    }
 
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
@@ -343,9 +369,9 @@ int main()
       ImGui::PopFont();
 
       const ImGuiStyle &style = ImGui::GetStyle();
-      glfwSetWindowSize(window,
-                        (int)(cell_w * TERMINAL::DEFAULT_COLS + style.WindowPadding.x * 2.0f + 1.0f),
-                        (int)(cell_h * TERMINAL::DEFAULT_ROWS + style.WindowPadding.y * 2.0f + 1.0f));
+      glfwSetWindowSize(window,       // (the padding twice: the window's, and the console panel's inside its border)
+                        (int)(cell_w * TERMINAL::DEFAULT_COLS + style.WindowPadding.x * 4.0f + 1.0f),
+                        (int)(cell_h * TERMINAL::DEFAULT_ROWS + style.WindowPadding.y * 4.0f + 1.0f));
       window_fitted = true;
     }
 
@@ -355,7 +381,12 @@ int main()
     ImGui::Begin("imterm", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                  ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus);
+    const size_t consoles_before = sdSysData.TERMINAL_THREADS.size();
     terminal_screen.display(sdSysData);
+    if (sdSysData.TERMINAL_THREADS.size() > consoles_before)     // "+" was pressed
+    {
+      sdSysData.TERMINAL_THREADS.back()->set_on_output(wake);
+    }
     ImGui::End();
 
     ImGui::Render();
@@ -368,7 +399,10 @@ int main()
     glfwSwapBuffers(window);
   }
 
-  sdSysData.TERMINAL_THREAD.set_on_output(nullptr);    // The reader must not call GLFW once it is closing.
+  for (auto &terminal : sdSysData.TERMINAL_THREADS)
+  {
+    terminal->set_on_output(nullptr);                   // The reader must not call GLFW once it is closing.
+  }
 
   ImGui_ImplOpenGL3_Shutdown();
   ImGui_ImplGlfw_Shutdown();

@@ -5,12 +5,15 @@
 #include <cstdio>
 #include <unistd.h>
 #include <cmath>
+#include <cstring>
 #include <algorithm>
 #include <string>
 #include <thread>
 #include <chrono>
 
+#include "imgui_internal.h"
 #include "../source/system.h"
+#include "../source/screen4.h"
 #include "../source/widgets_terminal.h"
 
 static int FAILS = 0, CHECKS = 0;
@@ -18,11 +21,15 @@ static void check(bool ok, const char *what) { CHECKS++; if (!ok) FAILS++; print
 
 static system_data SD;
 static TERMINAL_SCREEN SCREEN;
+// The console on the screen.
+static TERMINAL& term() { return *SD.TERMINAL_THREADS[(size_t)SD.PANEL_CONTROL.PANELS.TERMINAL_SELECTED]; }
 
 static void frame()
 {
   SD.PROGRAM_TIME.update_frame_time();
   SD.PANEL_CONTROL.COLOR_SELECT.set_frame_time(SD.PROGRAM_TIME.current_frame_time());
+  static SCREEN4 screen4;
+  screen4.set_screen_default_colors(SD);          // (the program's colors, as main.cpp applies them)
   ImGui::NewFrame();
   ImGui::SetNextWindowPos(ImVec2(0, 0));
   ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
@@ -79,12 +86,12 @@ static void press(ImGuiKey key)
 // The screen as text, one row per line.
 static std::string screen_text()
 {
-  std::lock_guard<std::mutex> lock(SD.TERMINAL_THREAD.BUF_MUTEX);
+  std::lock_guard<std::mutex> lock(term().BUF_MUTEX);
   std::string out;
   std::string line, reverse, map;
-  for (int r = 0; r < SD.TERMINAL_THREAD.rows(); r++)
+  for (int r = 0; r < term().rows(); r++)
   {
-    SD.TERMINAL_THREAD.get_line_text(r, false, line, reverse, map);
+    term().get_line_text(r, false, line, reverse, map);
     out += line + reverse + '\n';       // (the two layers, so reverse cells are found too)
   }
   return out;
@@ -106,7 +113,24 @@ int main()
   SD.PANEL_CONTROL.FONT_CONSOLE_ITALIC = io.Fonts->AddFontFromFileTTF("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Oblique.ttf", 18.0f);
   check(SD.PANEL_CONTROL.FONT_CONSOLE != nullptr, "console font loaded");
 
-  SD.TERMINAL_THREAD.create();
+  // The animation (animate.h): its places are worked out from the clock, so no frame rate is needed to try it.
+  {
+    ANIMATE_VALUE move;
+    move.set(2.0f);
+    check(move.value(0) == 2.0f && move.is_moving(0) == false, "animation: set() puts it there, not moving");
+    move.move_to(1000, 3.0f, 1000.0f);
+    check(move.value(1000) == 2.0f && move.value(1500) > 2.8f, "animation: whoosh, most of the way in half the time");
+    check(move.value(1750) - move.value(1500) < move.value(1250) - move.value(1000), "animation: and slowing to a stop");
+    check(move.value(2000) == 3.0f && move.value(9000) == 3.0f && move.is_moving(2000) == false,
+          "animation: there on time, however late it is looked at (a slow system)");
+    const float part_way = move.value(1500);
+    move.move_to(1500, 1.0f, 1000.0f);
+    check(move.value(1500) == part_way && move.value(2500) == 1.0f, "animation: turned round part of the way, no jump");
+    move.move_to(3000, 2.0f, 1000.0f, ANIMATE_VALUE::CURVE::LINEAR);
+    check(std::fabs(move.value(3500) - 1.5f) < 0.001f, "animation: the straight curve is half way at half time");
+  }
+
+  SD.add_terminal();
   frames(40);                                   // bash starts and prints its prompt
 
   type("echo imterm_works_$((6*7))");
@@ -172,10 +196,10 @@ int main()
 
   // The grid follows the window.  The shell is told the size too (stty reads it from the terminal).
   {
-    const int rows_before = SD.TERMINAL_THREAD.rows(), cols_before = SD.TERMINAL_THREAD.cols();
+    const int rows_before = term().rows(), cols_before = term().cols();
     io.DisplaySize = ImVec2(1200, 700);
     frames(5);
-    const int rows_after = SD.TERMINAL_THREAD.rows(), cols_after = SD.TERMINAL_THREAD.cols();
+    const int rows_after = term().rows(), cols_after = term().cols();
     printf("  (grid %d x %d -> %d x %d)\n", rows_before, cols_before, rows_after, cols_after);
     check(rows_after > rows_before && cols_after > cols_before, "a bigger window makes a bigger grid");
     type("clear; stty size");
@@ -199,9 +223,9 @@ int main()
 
   // Resizing with scrollback: a smaller window pushes the top lines into the scrollback, a bigger one brings them back.
   {
-    auto grid_rows = [&]() { std::lock_guard<std::mutex> l(SD.TERMINAL_THREAD.BUF_MUTEX); return SD.TERMINAL_THREAD.rows(); };
-    auto cursor_row = [&]() { std::lock_guard<std::mutex> l(SD.TERMINAL_THREAD.BUF_MUTEX); return SD.TERMINAL_THREAD.cursor_row(); };
-    auto history = [&]() { std::lock_guard<std::mutex> l(SD.TERMINAL_THREAD.BUF_MUTEX); return SD.TERMINAL_THREAD.scrollback_lines(); };
+    auto grid_rows = [&]() { std::lock_guard<std::mutex> l(term().BUF_MUTEX); return term().rows(); };
+    auto cursor_row = [&]() { std::lock_guard<std::mutex> l(term().BUF_MUTEX); return term().cursor_row(); };
+    auto history = [&]() { std::lock_guard<std::mutex> l(term().BUF_MUTEX); return term().scrollback_lines(); };
     auto first_row = [&]() { const std::string t = screen_text(); return t.substr(0, t.find('\n')); };
 
     const int big_rows = grid_rows();
@@ -222,8 +246,8 @@ int main()
 
   // Looking back: Shift+PageUp, the wheel, Shift+End, and typing.
   {
-    auto offset = [&]() { return SD.TERMINAL_THREAD.view_offset(); };
-    auto rows_now = [&]() { std::lock_guard<std::mutex> l(SD.TERMINAL_THREAD.BUF_MUTEX); return SD.TERMINAL_THREAD.rows(); };
+    auto offset = [&]() { return term().view_offset(); };
+    auto rows_now = [&]() { std::lock_guard<std::mutex> l(term().BUF_MUTEX); return term().rows(); };
     auto first_row = [&]() { const std::string t = screen_text(); return t.substr(0, t.find('\n')); };
 
     check(offset() == 0, "the view starts on the live screen");
@@ -247,7 +271,7 @@ int main()
     press(ImGuiKey_Home);
     io.AddKeyEvent(ImGuiMod_Shift, false);
     frames(2);
-    printf("  (after Shift+Home: offset %d, history %d, rows %d)\n", offset(), [&]() { std::lock_guard<std::mutex> l(SD.TERMINAL_THREAD.BUF_MUTEX); return SD.TERMINAL_THREAD.scrollback_lines(); }(), rows_now());
+    printf("  (after Shift+Home: offset %d, history %d, rows %d)\n", offset(), [&]() { std::lock_guard<std::mutex> l(term().BUF_MUTEX); return term().scrollback_lines(); }(), rows_now());
     check(offset() > rows_now(), "Shift+Home goes to the oldest line");
     io.AddKeyEvent(ImGuiMod_Shift, true);
     press(ImGuiKey_End);
@@ -296,15 +320,15 @@ int main()
   press(ImGuiKey_Enter);
   frames(40);
   {
-    std::lock_guard<std::mutex> lock(SD.TERMINAL_THREAD.BUF_MUTEX);
-    check(SD.TERMINAL_THREAD.PLOT.visible() > 0, "a ReGIS line is drawn");
+    std::lock_guard<std::mutex> lock(term().BUF_MUTEX);
+    check(term().PLOT.visible() > 0, "a ReGIS line is drawn");
   }
   type("clear");                                 // clear screen: the drawing goes too
   press(ImGuiKey_Enter);
   frames(40);
   {
-    std::lock_guard<std::mutex> lock(SD.TERMINAL_THREAD.BUF_MUTEX);
-    check(SD.TERMINAL_THREAD.PLOT.visible() == 0, "clearing the screen takes the ReGIS drawing away");
+    std::lock_guard<std::mutex> lock(term().BUF_MUTEX);
+    check(term().PLOT.visible() == 0, "clearing the screen takes the ReGIS drawing away");
   }
 
   // Keys with modifiers reach the shell the way xterm sends them (vtmux switches consoles on Alt-Left and Alt-Right).
@@ -332,8 +356,8 @@ int main()
     chord(ImGuiMod_Alt, ImGuiKey_LeftAlt, ImGuiKey_B);
     frames(10);
     const std::string text = screen_text();
-    check(text.find("^[[1;3D") != std::string::npos, "Alt-Left is sent as ESC [ 1 ; 3 D");
-    check(text.find("^[[1;3C") != std::string::npos, "Alt-Right is sent as ESC [ 1 ; 3 C");
+    check(text.find("^[[1;3D") == std::string::npos && text.find("^[[1;3C") == std::string::npos,
+          "Alt-Left and Alt-Right change consoles and are not sent to the shell");
     check(text.find("^[[1;5A") != std::string::npos, "Ctrl-Up is sent as ESC [ 1 ; 5 A");
     check(text.find("^[b") != std::string::npos, "Alt-B is sent as ESC b");
     io.AddKeyEvent(ImGuiMod_Ctrl, true);
@@ -433,29 +457,29 @@ int main()
     press(ImGuiKey_Enter);
     for (int i = 0; i < 100; i++) frames(1, 50);
     {
-      std::lock_guard<std::mutex> lock(SD.TERMINAL_THREAD.BUF_MUTEX);
-      printf("  (vtweather drew %d shapes)\n", (int)SD.TERMINAL_THREAD.PLOT.visible());
-      check(SD.TERMINAL_THREAD.PLOT.visible() > 20, "vtweather draws its ReGIS map");
+      std::lock_guard<std::mutex> lock(term().BUF_MUTEX);
+      printf("  (vtweather drew %d shapes)\n", (int)term().PLOT.visible());
+      check(term().PLOT.visible() > 20, "vtweather draws its ReGIS map");
     }
     // The window gets smaller while vtweather draws (it asked what the window is once, at the start): its pictures are laid out in
     //  cells of the size it was told, so they must still sit exactly on the text cells, covering the new grid and not more or less.
     {
       io.DisplaySize = ImVec2(700, 400);
       for (int i = 0; i < 100; i++) frames(1, 50);
-      std::lock_guard<std::mutex> lock(SD.TERMINAL_THREAD.BUF_MUTEX);
+      std::lock_guard<std::mutex> lock(term().BUF_MUTEX);
       double x1 = -9, y1 = -9;
-      for (const REGIS_SHAPE &shape : SD.TERMINAL_THREAD.PLOT.shapes())
+      for (const REGIS_SHAPE &shape : term().PLOT.shapes())
       {
         if (!shape.ALIVE || shape.ERASED) continue;
         for (const REGIS_POINT &point : shape.POINTS) { x1 = std::max(x1, point.X); y1 = std::max(y1, point.Y); }
       }
       int plane_cols = 0, plane_rows = 0, plane_cell_w = 0, plane_cell_h = 0;
-      SD.TERMINAL_THREAD.plane(plane_cols, plane_rows, plane_cell_w, plane_cell_h);
+      term().plane(plane_cols, plane_rows, plane_cell_w, plane_cell_h);
       const double spans_cols = x1 * plane_cols, spans_rows = y1 * plane_rows;
-      printf("  (smaller window: grid %d x %d, the drawing spans %.1f x %.1f cells of the plane)\n", SD.TERMINAL_THREAD.rows(), SD.TERMINAL_THREAD.cols(), spans_rows, spans_cols);
-      check(SD.TERMINAL_THREAD.PLOT.visible() > 20, "vtweather still draws its map in the smaller window");
-      check(std::fabs(spans_cols - SD.TERMINAL_THREAD.cols()) < 1.5, "the drawing is as wide as the text grid");
-      check(spans_rows <= SD.TERMINAL_THREAD.rows() + 0.5 && spans_rows > SD.TERMINAL_THREAD.rows() - 8.0, "and as tall as the text rows it was given");
+      printf("  (smaller window: grid %d x %d, the drawing spans %.1f x %.1f cells of the plane)\n", term().rows(), term().cols(), spans_rows, spans_cols);
+      check(term().PLOT.visible() > 20, "vtweather still draws its map in the smaller window");
+      check(std::fabs(spans_cols - term().cols()) < 1.5, "the drawing is as wide as the text grid");
+      check(spans_rows <= term().rows() + 0.5 && spans_rows > term().rows() - 8.0, "and as tall as the text rows it was given");
       io.DisplaySize = ImVec2(1200, 700);
     }
     type("q");
@@ -469,16 +493,135 @@ int main()
   frames(30);
   check(screen_text().find("clear") != std::string::npos, "up arrow brings back the last command");
 
-  check(SD.TERMINAL_THREAD.CELL_REAL_W > 5.0f && SD.TERMINAL_THREAD.CELL_REAL_H > 10.0f, "widget told the terminal the real cell size");
+  check(term().CELL_REAL_W > 5.0f && term().CELL_REAL_H > 10.0f, "widget told the terminal the real cell size");
 
   io.AddKeyEvent(ImGuiMod_Ctrl, true);          // Ctrl+U clears the recalled command line
   press(ImGuiKey_U);
   io.AddKeyEvent(ImGuiMod_Ctrl, false);
   frames(5);
+  // Tabs, as rasfled has them: a click on the console shows them, "+" opens one more (nine at most).
+  {
+    io.DisplaySize = ImVec2(900, 520);
+    frames(3);
+    auto click = [&](float x, float y)
+    {
+      io.AddMousePosEvent(x, y);        frames(1);
+      io.AddMouseButtonEvent(0, true);  frames(1);
+      io.AddMouseButtonEvent(0, false); frames(2);
+    };
+    const ImVec2 size = SD.SCREEN_DEFAULTS.SIZE_BUTTON_TAB;
+    const ImGuiStyle &style = ImGui::GetStyle();
+    auto button = [&](int pos) { click(style.WindowPadding.x * 2.0f + (float)pos * (size.x + style.ItemSpacing.x) + size.x / 2.0f, style.WindowPadding.y * 2.0f + size.y / 2.0f); };
+    auto run = [&](const std::string &command) { type(command); press(ImGuiKey_Enter); frames(30); };
+
+    run("clear; echo in_the_first_$((1))");
+    click(450.0f, 300.0f);                                   // show the buttons
+    button(1);                                               // "+", after tab 1
+    frames(30);
+    check(SD.TERMINAL_THREADS.size() == 2 && SD.PANEL_CONTROL.PANELS.TERMINAL_SELECTED == 1, "\"+\" opens a second console and shows it");
+    run("echo in_the_second_$((2))");
+    check(screen_text().find("in_the_second_2") != std::string::npos && screen_text().find("in_the_first_1") == std::string::npos,
+          "typing goes to the second console, which has its own screen");
+    check(SD.TERMINAL_THREADS.size() == 2, "Enter and space after a click on \"+\" do not press it again");
+
+    button(0);
+    check(SD.PANEL_CONTROL.PANELS.TERMINAL_SELECTED == 0 && screen_text().find("in_the_first_1") != std::string::npos,
+          "tab 1 goes back to the first console");
+    run("echo back_$((3))");
+    check(screen_text().find("back_3") != std::string::npos, "and typing goes to it");
+
+    for (int i = (int)SD.TERMINAL_THREADS.size(); i < 9; i++) button(i);
+    check(SD.TERMINAL_THREADS.size() == 9, "nine consoles can be opened");
+    button(9);                                               // where "+" would be: now Corpo
+    check(SD.TERMINAL_THREADS.size() == 9, "and no tenth");
+    if (SD.PANEL_CONTROL.COLOR_SELECT.void_color_v()) button(9);
+
+    // Alt and Left or Right slide to the console beside this one.
+    {
+      int &selected = SD.PANEL_CONTROL.PANELS.TERMINAL_SELECTED;
+      auto alt = [&](ImGuiKey key)
+      {
+        io.AddKeyEvent(ImGuiMod_Alt, true);  io.AddKeyEvent(ImGuiKey_LeftAlt, true);  frames(1, 1);
+        io.AddKeyEvent(key, true);           frames(1, 1);
+        io.AddKeyEvent(key, false);          frames(1, 1);
+        io.AddKeyEvent(ImGuiKey_LeftAlt, false); io.AddKeyEvent(ImGuiMod_Alt, false); frames(1, 1);
+      };
+      // How many console panels the last frame drew, and where the leftmost starts.
+      float leftmost = 0.0f;
+      auto panels = [&]()
+      {
+        int drawn = 0;
+        leftmost = 1.0e9f;
+        for (const ImGuiWindow *window : ImGui::GetCurrentContext()->Windows)
+        {
+          if (window->Active && std::strstr(window->Name, "/Console ") != nullptr && std::strstr(window->Name, "Buttons") == nullptr)
+          {
+            leftmost = std::min(leftmost, window->Pos.x);
+            drawn++;
+          }
+        }
+        return drawn;
+      };
+
+      selected = 4;
+      frames(80, 30);                                        // (arrive)
+      check(panels() == 1, "only the console on the screen is drawn");
+      {
+        const ImU32 border = ImGui::ColorConvertFloat4ToU32(SD.PANEL_CONTROL.COLOR_SELECT.neo_color_BACKGROUND(RAS_BLUE).Value);
+        check(drew_color(border), "and it has a border");
+      }
+      const float home = leftmost;
+      alt(ImGuiKey_RightArrow);
+      check(selected == 5, "Alt-Right selects the next console");
+      frames(8, 30);
+      const bool two = panels() == 2;
+      const float part_way = home - leftmost;
+      check(two && part_way > 50.0f && part_way < 800.0f, "part of the way there, both are drawn, side by side");
+      frames(8, 30);
+      panels();
+      check(home - leftmost > part_way, "and the view moves along");
+      frames(40, 30);
+      check(panels() == 1 && std::fabs(leftmost - home) < 0.5f, "after about a second only the new one is left, in place");
+
+      alt(ImGuiKey_LeftArrow);
+      check(selected == 4, "Alt-Left selects the one before");
+      frames(60, 30);
+      selected = 8;
+      frames(80, 30);
+      alt(ImGuiKey_RightArrow);
+      check(selected == 0, "Alt-Right from the last goes round to the first");
+      frames(5, 30);
+      check(panels() == 2, "sliding back along the row, still only two are drawn");
+      type("clear; echo typed_while_$((1+1))_sliding");        // keys go to the console being slid to
+      press(ImGuiKey_Enter);
+      frames(90, 30);
+      check(screen_text().find("typed_while_2_sliding") != std::string::npos, "keys typed during a slide go to the console slid to");
+    }
+
+    // The middle one of three closes: the tab goes, and the same console stays on the screen.
+    while (SD.TERMINAL_THREADS.size() > 3) { SD.TERMINAL_THREADS.pop_back(); }
+    SD.PANEL_CONTROL.PANELS.TERMINAL_SELECTED = 2;
+    TERMINAL *third = SD.TERMINAL_THREADS[2].get();
+    SD.TERMINAL_THREADS[1]->send_command("exit\n");
+    for (int i = 0; i < 60 && !SD.TERMINAL_THREADS[1]->SHELL_EXITED; i++) frames(1, 50);
+    SD.remove_exited_terminals();
+    frames(3);
+    check(SD.TERMINAL_THREADS.size() == 2 && &term() == third, "a console that exits loses its tab; the one shown stays shown");
+  }
+
+  while (SD.TERMINAL_THREADS.size() > 1) { SD.TERMINAL_THREADS.pop_back(); SD.PANEL_CONTROL.PANELS.TERMINAL_SELECTED = 0; }
+  frames(3);
+  io.AddKeyEvent(ImGuiMod_Ctrl, true);          // clear whatever is on the command line
+  press(ImGuiKey_U);
+  io.AddKeyEvent(ImGuiMod_Ctrl, false);
+  frames(5);
   type("exit");
   press(ImGuiKey_Enter);
-  for (int i = 0; i < 60 && !SD.TERMINAL_THREAD.SHELL_EXITED; i++) frames(1, 50);
-  check(SD.TERMINAL_THREAD.SHELL_EXITED, "typing exit ends the shell (the program would close)");
+  for (int i = 0; i < 60 && !term().SHELL_EXITED; i++) frames(1, 50);
+  check(term().SHELL_EXITED, "typing exit ends the shell");
+  SD.remove_exited_terminals();
+  frames(3);
+  check(SD.TERMINAL_THREADS.empty(), "the last console going leaves none (the program closes)");
 
   printf("%d checks, %d failed\n", CHECKS, FAILS);
   ImGui::DestroyContext();

@@ -1,12 +1,14 @@
 // imterm: the small part of rasfled's system.h that the terminal widget uses.
-//  Same names as rasfled (system_data, PROGRAM_TIME, PANEL_CONTROL, SCREEN_DEFAULTS) so
-//  widgets_terminal.cpp stays the same file in both programs.  The difference: one terminal,
-//  TERMINAL_THREAD, where rasfled keeps a list, TERMINAL_THREADS.
+//  Same names as rasfled (system_data, PROGRAM_TIME, PANEL_CONTROL, SCREEN_DEFAULTS, SCREEN_COMMS,
+//  TERMINAL_THREADS) so widgets_terminal.cpp stays the same file in both programs.
 
 #ifndef SYSTEM_H
 #define SYSTEM_H
 
 #include <chrono>
+#include <cstdio>
+#include <deque>
+#include <memory>
 #include <string>
 
 #include "imgui.h"
@@ -30,7 +32,7 @@ struct PROGRAM_TIME_CLOCK
 
 struct PANELS_STATE
 {
-  int TERMINAL_SELECTED = 0;    // (rasfled: which tab.  Not used by imterm.)
+  int TERMINAL_SELECTED = 0;    // Which console is shown (its place in TERMINAL_THREADS).
 };
 
 struct PANEL_CONTROL_STATE
@@ -52,7 +54,13 @@ struct SCREEN_DEFAULTS_STATE
 {
   ImGuiWindowFlags flags_c = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                              ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar;
-  ImVec2 SIZE_BUTTON_TAB = ImVec2(100.0f, 43.0f);
+  ImVec2 SIZE_BUTTON_TAB = ImVec2(66.0f, 43.0f);    // (Narrower than rasfled's: nine tabs, Corpo and Theme fit the window.)
+};
+
+// rasfled's message screen.  imterm has none: its messages go to stderr.
+struct SCREEN_COMMS_STATE
+{
+  void printw(const std::string &Line) { fprintf(stderr, "%s\n", Line.c_str()); }
 };
 
 struct system_data
@@ -61,7 +69,38 @@ struct system_data
   PANEL_CONTROL_STATE   PANEL_CONTROL;
   SCREEN_DEFAULTS_STATE SCREEN_DEFAULTS;
 
-  TERMINAL              TERMINAL_THREAD;    // The one terminal.
+  SCREEN_COMMS_STATE    SCREEN_COMMS;
+
+  std::deque<std::unique_ptr<TERMINAL>> TERMINAL_THREADS;    // The consoles, one per tab.
+
+  // Start one more console and show it.  (The "+" button does the same.)
+  TERMINAL& add_terminal()
+  {
+    TERMINAL_THREADS.push_back(std::make_unique<TERMINAL>());
+    TERMINAL_THREADS.back()->create();
+    PANEL_CONTROL.PANELS.TERMINAL_SELECTED = (int)TERMINAL_THREADS.size() - 1;
+    return *TERMINAL_THREADS.back();
+  }
+
+  // Take out the consoles whose shell has ended (as rasfled's main loop does).
+  void remove_exited_terminals()
+  {
+    for (int pos = (int)TERMINAL_THREADS.size() - 1; pos >= 0; pos--)
+    {
+      if (TERMINAL_THREADS[pos]->SHELL_EXITED)
+      {
+        TERMINAL_THREADS.erase(TERMINAL_THREADS.begin() + pos);
+        if (PANEL_CONTROL.PANELS.TERMINAL_SELECTED > pos)
+        {
+          PANEL_CONTROL.PANELS.TERMINAL_SELECTED--;
+        }
+      }
+    }
+    if (PANEL_CONTROL.PANELS.TERMINAL_SELECTED > (int)TERMINAL_THREADS.size() - 1)
+    {
+      PANEL_CONTROL.PANELS.TERMINAL_SELECTED = (int)TERMINAL_THREADS.size() - 1;
+    }
+  }
 };
 
 #endif
