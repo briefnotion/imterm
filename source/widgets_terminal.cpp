@@ -785,18 +785,62 @@ static std::string mouse_report(int Button, int Col, int Row, bool Release, bool
   return std::string("\x1B[M") + (char)(32 + old_code) + (char)(33 + Col) + (char)(33 + Row);
 }
 
-void TERMINAL_SCREEN::show_buttons(system_data &sdSysData)
+void TERMINAL_SCREEN::long_press(TERMINAL &Term, ImVec2 At)
 {
-  if (SHOW_BUTTONS == false)
-  {
-    SHOW_BUTTONS = true;
-    SHOW_BUTTONS_TIMER.set(sdSysData.PROGRAM_TIME.current_frame_time(), 30000);
-  }
+  const char *clipboard = ImGui::GetClipboardText();
+  std::vector<RADIAL_ITEM> items;
+  items.push_back({"Copy", MENU_COPY, SELECT_TERM == &Term && SELECT_TEXT.empty() == false});
+  items.push_back({"Paste", MENU_PASTE, clipboard != nullptr && clipboard[0] != '\0'});
+
+  const ImVec2 corner = ImGui::GetWindowPos();
+  const ImVec2 size = ImGui::GetWindowSize();
+  MENU.open(std::move(items), At, corner, ImVec2(corner.x + size.x, corner.y + size.y));
+  MENU_FOR = &Term;
 }
 
-void TERMINAL_SCREEN::long_press(system_data &sdSysData)
+void TERMINAL_SCREEN::menu_terminal(system_data &sdSysData, TERMINAL *Term, bool Held)
 {
-  show_buttons(sdSysData);
+  if (MENU.is_open() == false)
+  {
+    return;
+  }
+  if (Term == nullptr || Term != MENU_FOR)
+  {
+    MENU.close();
+    return;
+  }
+
+  const int chosen = MENU.update(ImGui::GetIO().MousePos, Held);
+  if (chosen == MENU_COPY && SELECT_TERM == Term && SELECT_TEXT.empty() == false)
+  {
+    ImGui::SetClipboardText(SELECT_TEXT.c_str());
+  }
+  else if (chosen == MENU_PASTE)
+  {
+    paste_clipboard(*Term);
+  }
+  if (MENU.is_open() == false)
+  {
+    return;
+  }
+
+  // Blue, and red for the one under the finger, as the buttons here have been; in corpo mode the theme color.
+  RADIAL_STYLE style;
+  ImVec4 item = ImVec4(0.1f, 0.1f, 0.9f, 0.95f);
+  ImVec4 under = ImVec4(0.9f, 0.1f, 0.1f, 0.95f);
+  if (sdSysData.PANEL_CONTROL.COLOR_SELECT.void_color_v())
+  {
+    const ImVec4 theme = sdSysData.PANEL_CONTROL.COLOR_SELECT.neo_color_STANDARD(RAS_BLUE);
+    item = ImVec4(theme.x * 0.45f, theme.y * 0.45f, theme.z * 0.45f, 0.95f);
+    under = ImVec4(theme.x * 0.9f, theme.y * 0.9f, theme.z * 0.9f, 0.95f);
+  }
+  style.ITEM = ImGui::GetColorU32(item);
+  style.UNDER = ImGui::GetColorU32(under);
+  style.DISABLED = ImGui::GetColorU32(ImVec4(item.x * 0.25f, item.y * 0.25f, item.z * 0.25f, 0.95f));
+  style.EDGE = ImGui::GetColorU32(ImGuiCol_Border);        // (a hint of an edge)
+  style.TEXT = ImGui::GetColorU32(ImGuiCol_Text);
+  style.TEXT_DISABLED = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+  MENU.draw(ImGui::GetForegroundDrawList(), style);
 }
 
 void TERMINAL_SCREEN::turn_console(system_data &sdSysData, int Step)
@@ -1278,7 +1322,6 @@ void TERMINAL_SCREEN::pointer_terminal(system_data &sdSysData, TERMINAL *Term, b
           LAST_TAP_TIME = time;
           LAST_TAP = ImVec2(event.X, event.Y);
           clear_selection();
-          BUTTONS_DUE = TAPS == 1;
           if (TAPS > 1 && can_select)
           {
             select_word_or_line(*Term, place(event.X, event.Y), TAPS == 3);
@@ -1286,7 +1329,10 @@ void TERMINAL_SCREEN::pointer_terminal(system_data &sdSysData, TERMINAL *Term, b
         }
         break;
       case POINTER_GESTURE::KIND::LONG_PRESS:
-        long_press(sdSysData);
+        if (Term != nullptr && SLIDING == false)
+        {
+          long_press(*Term, ImVec2(event.X, event.Y));
+        }
         break;
       case POINTER_GESTURE::KIND::SWIPE:
         swipe(sdSysData, event.WAY);
@@ -1333,11 +1379,10 @@ void TERMINAL_SCREEN::pointer_terminal(system_data &sdSysData, TERMINAL *Term, b
     SELECT_HEAD = place(io.MousePos.x, io.MousePos.y);
   }
 
-  // The buttons a tap asked for.
-  if (BUTTONS_DUE && time - LAST_TAP_TIME > DOUBLE_TAP_MS)
+  menu_terminal(sdSysData, Term, Active && ImGui::IsMouseDown(ImGuiMouseButton_Left));
+  if (MENU.is_open())
   {
-    BUTTONS_DUE = false;
-    show_buttons(sdSysData);
+    return;                                         // the pointer is the menu's
   }
 
   // The middle button pastes.
@@ -1450,14 +1495,8 @@ void TERMINAL_SCREEN::display(system_data &sdSysData)
     const bool pointer_hovered = ImGui::IsItemHovered();
     const bool pointer_active = ImGui::IsItemActive();
 
-    if (SHOW_BUTTONS && SHOW_BUTTONS_TIMER.is_ready(sdSysData.PROGRAM_TIME.current_frame_time()))
-    {
-      SHOW_BUTTONS = false;
-    }
-
     // A console panel fills the room, with a border; what is in it stands in from the border by the window padding.
     const ImVec2 panel_size = ImVec2(working_area.z, working_area.w);
-    const ImVec2 inset = ImGui::GetStyle().WindowPadding;
 
     int &selected = sdSysData.PANEL_CONTROL.PANELS.TERMINAL_SELECTED;
     const int count = (int)sdSysData.TERMINAL_THREADS.size();
@@ -1559,79 +1598,6 @@ void TERMINAL_SCREEN::display(system_data &sdSysData)
 
     pointer_terminal(sdSysData, count > 0 ? sdSysData.TERMINAL_THREADS[selected].get() : nullptr, pointer_hovered, pointer_active);
 
-    // The buttons are in a panel of their own, over the consoles, ReGIS graphics included.
-    if (SHOW_BUTTONS)
-    {
-      ImGui::SetCursorPos(inset);
-      ImGui::BeginChild("Console Buttons", ImVec2(panel_size.x - inset.x * 2.0f, sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON_TAB.y), false,
-                        ImGuiWindowFlags_NoNavInputs | ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoBackground |
-                        ImGuiWindowFlags_NoScrollWithMouse | sdSysData.SCREEN_DEFAULTS.flags_c);
-      while (BC_TERMINAL_SELECT_BUTTONS.size() > sdSysData.TERMINAL_THREADS.size() + 1)
-      {
-        BC_TERMINAL_SELECT_BUTTONS.pop_back();
-      }
-
-      while (BC_TERMINAL_SELECT_BUTTONS.size() < sdSysData.TERMINAL_THREADS.size() + 1)
-      {
-        BUTTON_TOGGLE_COLOR tmp_terminal_button;
-        BC_TERMINAL_SELECT_BUTTONS.push_back(tmp_terminal_button);
-      }
-
-      ImGui::SetCursorPos(ImVec2(0.0f, 0.0f));
-      for (int pos = 0; pos < (int)sdSysData.TERMINAL_THREADS.size(); pos++)
-      {
-        if (BC_TERMINAL_SELECT_BUTTONS[pos].button_toggle_color(sdSysData, to_string(pos + 1), to_string(pos + 1), 
-                                                    sdSysData.PANEL_CONTROL.PANELS.TERMINAL_SELECTED == pos, 
-                                                    RAS_RED, RAS_BLUE, sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON_TAB))
-        {
-          sdSysData.PANEL_CONTROL.PANELS.TERMINAL_SELECTED = pos;
-        }
-        ImGui::SameLine();
-      }
-      
-      if (sdSysData.TERMINAL_THREADS.size() < 9)
-      {
-        if (BC_TERMINAL_SELECT_BUTTONS[sdSysData.TERMINAL_THREADS.size()].button_toggle_color(sdSysData, "+", "+", 
-                                          false, 
-                                          RAS_RED, RAS_BLUE, sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON_TAB))
-        {
-          ask_new_console(sdSysData);
-        }
-      }
-
-      ImGui::SameLine();
-      if (BC_PASTE.button_toggle_color(sdSysData, "Paste", "Paste", false, RAS_RED, RAS_BLUE, sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON_TAB) &&
-          sdSysData.TERMINAL_THREADS.size() > 0)
-      {
-        const int chosen = std::max(0, std::min((int)sdSysData.PANEL_CONTROL.PANELS.TERMINAL_SELECTED, (int)sdSysData.TERMINAL_THREADS.size() - 1));
-        paste_clipboard(*sdSysData.TERMINAL_THREADS[chosen]);
-      }
-
-#ifdef TERMINAL_THEME_BUTTONS
-      // Corpo mode, and its theme color.  (imterm's two buttons; rasfled sets these from its own panels.)
-      ImGui::SameLine();
-      if (BC_CORPO.button_toggle_color(sdSysData, "Corpo", "Normal",
-                                        sdSysData.PANEL_CONTROL.COLOR_SELECT.void_color_v(),
-                                        RAS_RED, RAS_BLUE, sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON_TAB))
-      {
-        sdSysData.PANEL_CONTROL.COLOR_SELECT.toggle_void_color(sdSysData.PROGRAM_TIME.current_frame_time());
-      }
-      if (sdSysData.PANEL_CONTROL.COLOR_SELECT.void_color_v())
-      {
-        ImGui::SameLine();
-        if (ImGui::Button("Theme##imterm_theme", sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON_TAB))
-        {
-          // The next named color, White to Pink.  (A custom color counts as before the first.)
-          const int current = sdSysData.PANEL_CONTROL.COLOR_SELECT.void_colr();
-          const int next = (current < RAS_WHITE || current >= RAS_PINK) ? RAS_WHITE : current + 1;
-          sdSysData.PANEL_CONTROL.COLOR_SELECT.void_color_set(sdSysData.PROGRAM_TIME.current_frame_time(), next);
-        }
-      }
-#endif
-
-      ImGui::EndChild();
-    }
-
     // A question, over everything.  The keys are its own while it is up, and in the frame it is answered.
     const bool asking = ASK.is_open();
     const ImVec2 corner = ImGui::GetWindowPos();
@@ -1641,7 +1607,7 @@ void TERMINAL_SCREEN::display(system_data &sdSysData)
       ImGui::GetIO().InputQueueCharacters.clear();
     }
 
-    // Last, so that a console just selected by a button gets the keys.
+    // Last, so that a console just selected gets the keys.
     if (sdSysData.TERMINAL_THREADS.size() > 0 && asking == false && ASK.is_open() == false)
     {
       keyboard_terminal(sdSysData, *sdSysData.TERMINAL_THREADS[selected]);

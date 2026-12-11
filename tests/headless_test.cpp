@@ -529,19 +529,125 @@ int main()
     check(sort({{0, true, 100, 100}, {60, true, 180, 180}, {100, false, 250, 250}}) == "BE", "gesture: and quick but slanting");
   }
 
-  // The mouse goes to a program that asks for it.  cat -v shows what it is sent.
+  // The radial menu (radial_menu.h) by itself: where the pointer is and whether it is held go in, a choice comes out.
   {
-    SCREEN = TERMINAL_SCREEN();                              // (buttons hidden again)
+    const ImVec2 low(0.0f, 0.0f);
+    const ImVec2 high(800.0f, 480.0f);
+    const ImVec2 press(400.0f, 240.0f);
+    RADIAL_MENU menu;
+    auto items = []()
+    {
+      std::vector<RADIAL_ITEM> list;
+      list.push_back({"A", 1});
+      list.push_back({"More", 2, true, {{"M1", 21}, {"M2", 22, true, {{"N1", 221}, {"N2", 222}}}, {"M3", 23, false}}});
+      list.push_back({"Off", 3, false});
+      return list;
+    };
+    auto choose = [&](std::initializer_list<std::vector<int>> way)
+    {
+      menu.open(items(), press, low, high);
+      menu.update(press, true);
+      ImVec2 at = press;
+      for (const std::vector<int> &step : way)
+      {
+        at = menu.spot(step);
+        menu.update(at, true);
+      }
+      return menu.update(at, false);
+    };
+    menu.open(items(), press, low, high);
+    check(menu.is_open() && menu.spot({0}).x < press.x - 50.0f, "menu: opens round the press, the first item on the left");
+    menu.close();
+    check(choose({{0}}) == 1 && menu.is_open() == false, "menu: let go on an item chooses it");
+    check(choose({}) == 0 && menu.is_open() == false, "menu: let go without moving chooses nothing");
+    check(choose({{0}, {}}) == 0, "menu: nor in the middle");
+    check(choose({{2}}) == 0, "menu: nor on one that is off");
+    check(choose({{1}}) == 0, "menu: nor on one that only leads further");
+    check(choose({{1}, {1, 0}}) == 21, "menu: an item's own items are on the next ring");
+    check(choose({{1}, {1, 1}, {1, 1, 1}}) == 222, "menu: and theirs on the one after");
+    check(choose({{1}, {1, 2}}) == 0, "menu: off on an outer ring too");
+    check(choose({{1}, {1, 0}, {0}}) == 1, "menu: and back in again");
+
+    menu.open(items(), press, low, high);
+    const ImVec2 left = menu.spot({0});
+    check(menu.update(ImVec2(left.x - 300.0f, left.y), false) == 1, "menu: past the ring counts as on it");
+
+    menu.open(items(), ImVec2(3.0f, 477.0f), low, high);
+    bool inside = true;
+    for (const std::vector<int> &path : {std::vector<int>{0}, std::vector<int>{1}, std::vector<int>{2}})
+    {
+      const ImVec2 at = menu.spot(path);
+      inside = inside && at.x > 0.0f && at.x < 800.0f && at.y > 0.0f && at.y < 480.0f;
+    }
+    check(inside && menu.middle().x > 200.0f && menu.middle().y < 300.0f, "menu: pressed in a corner, it moves in so all its rings fit");
+  }
+
+  // A long press on the console puts it up: Copy and Paste.
+  {
+    SCREEN = TERMINAL_SCREEN();
     io.DisplaySize = ImVec2(900, 520);
     frames(5);
-    auto buttons_shown = [&]()
+    auto cell = [&](int col, int row)
     {
-      for (const ImGuiWindow *window : ImGui::GetCurrentContext()->Windows)
-      {
-        if (window->Active && std::strstr(window->Name, "/Console Buttons") != nullptr) return true;
-      }
-      return false;
+      const ImVec2 pad = ImGui::GetStyle().WindowPadding;
+      return ImVec2(pad.x * 2.0f + ((float)col + 0.5f) * term().CELL_REAL_W, pad.y * 2.0f + ((float)row + 0.5f) * term().CELL_REAL_H);
     };
+    auto move = [&](ImVec2 at) { io.AddMousePosEvent(at.x, at.y); frames(1); };
+    auto button = [&](bool down) { io.AddMouseButtonEvent(0, down); frames(1); };
+    auto clipboard = [&]() { return std::string(ImGui::GetClipboardText() ? ImGui::GetClipboardText() : ""); };
+    auto run = [&](const std::string &command) { type(command); press(ImGuiKey_Enter); frames(30); };
+    auto has = [&](const char *text) { return screen_text().find(text) != std::string::npos; };
+    const RADIAL_MENU &menu = SCREEN.radial_menu();
+    bool was_open = false;
+    // Press and hold at a place; then to an item (-1: nowhere) and let go.
+    auto hold_and_choose = [&](ImVec2 at, int item)
+    {
+      frames(20);
+      move(at);
+      button(true);
+      frames(35);
+      was_open = menu.is_open();
+      if (item >= 0) move(menu.spot({item}));
+      button(false);
+      frames(5);
+    };
+
+    run("clear; printf '\\n\\n\\n\\n\\n\\n\\n\\n'; echo menu_words here");
+    frames(20);
+    move(cell(0, 8));
+    button(true);
+    frames(20);
+    move(cell(9, 8));
+    button(false);
+    frames(5);
+    check(clipboard() == "menu_words", "menu: (something selected)");
+    ImGui::SetClipboardText("other");
+    hold_and_choose(cell(40, 14), 0);
+    check(was_open && menu.is_open() == false && clipboard() == "menu_words", "menu: a long press, moved to Copy and let go, copies the selection");
+
+    ImGui::SetClipboardText("echo menu_$((2+3))");
+    hold_and_choose(cell(40, 14), 1);
+    press(ImGuiKey_Enter);
+    frames(20);
+    check(has("menu_5"), "menu: and to Paste, pastes");
+
+    SCREEN = TERMINAL_SCREEN();
+    frames(5);
+    ImGui::SetClipboardText("echo not_$((4+4))");
+    hold_and_choose(cell(40, 14), -1);
+    press(ImGuiKey_Enter);
+    frames(20);
+    check(was_open && menu.is_open() == false && has("not_8") == false, "menu: let go without moving does nothing");
+    hold_and_choose(cell(40, 14), 0);
+    check(clipboard() == "echo not_$((4+4))", "menu: with nothing selected, Copy is off");
+  }
+
+  // The mouse goes to a program that asks for it.  cat -v shows what it is sent.
+  {
+    SCREEN = TERMINAL_SCREEN();
+    io.DisplaySize = ImVec2(900, 520);
+    frames(5);
+    auto menu_open = [&]() { return SCREEN.radial_menu().is_open(); };
     // The middle of a cell of the selected console.
     auto cell = [&](int col, int row)
     {
@@ -564,7 +670,7 @@ int main()
     program("\\033[?1000h\\033[?1006h");
     tap(cell(10, 8));
     check(has("^[[<0;11;9M^[[<0;11;9m"), "mouse: a tap is a press and a release at that cell");
-    check(buttons_shown() == false, "mouse: and does not bring up the buttons");
+    check(menu_open() == false, "mouse: and no menu");
     tap(cell(3, 9), 1);
     check(has("^[[<2;4;10M^[[<2;4;10m"), "mouse: the right button");
     move(cell(5, 6));
@@ -593,9 +699,10 @@ int main()
     move(cell(10, 8));
     button(0, true);
     frames(40);
+    const bool opened = menu_open();
     button(0, false);
     frames(5);
-    check(has("^[[<") == false && buttons_shown(), "mouse: nor a long press, which brings up the buttons");
+    check(has("^[[<") == false && opened && menu_open() == false, "mouse: nor a long press, which brings up the menu");
 
     SCREEN = TERMINAL_SCREEN();
     frames(5);
@@ -604,7 +711,7 @@ int main()
     tap(cell(10, 8));
     io.AddKeyEvent(ImGuiMod_Shift, false);
     frames(3);
-    check(has("^[[<") == false && buttons_shown(), "mouse: Shift keeps a tap from the program");
+    check(has("^[[<") == false, "mouse: Shift keeps a tap from the program");
 
     SCREEN = TERMINAL_SCREEN();
     frames(5);
@@ -614,7 +721,7 @@ int main()
 
     program("\\033[?1000l");
     tap(cell(10, 8));
-    check(has("^[[") == false && buttons_shown(), "mouse: with no program asking, a tap brings up the buttons");
+    check(has("^[[") == false, "mouse: with no program asking, a tap sends nothing");
     term().send_command("\x03");
     frames(10);
     SCREEN = TERMINAL_SCREEN();
@@ -753,53 +860,31 @@ int main()
     frames(5);
   }
 
-  // Tabs, as rasfled has them: a click on the console shows them, "+" opens one more (nine at most).
+  // Several consoles (nine at most).
   {
     io.DisplaySize = ImVec2(900, 520);
     frames(3);
-    auto click = [&](float x, float y)
-    {
-      io.AddMousePosEvent(x, y);        frames(1);
-      io.AddMouseButtonEvent(0, true);  frames(1);
-      io.AddMouseButtonEvent(0, false); frames(20);      // (past the wait for a second tap)
-    };
-    const ImVec2 size = SD.SCREEN_DEFAULTS.SIZE_BUTTON_TAB;
-    const ImGuiStyle &style = ImGui::GetStyle();
-    auto button = [&](int pos) { click(style.WindowPadding.x * 2.0f + (float)pos * (size.x + style.ItemSpacing.x) + size.x / 2.0f, style.WindowPadding.y * 2.0f + size.y / 2.0f); };
     auto run = [&](const std::string &command) { type(command); press(ImGuiKey_Enter); frames(30); };
 
-    // The Paste button.
-    ImGui::SetClipboardText("echo button_$((4+4))\n");
-    click(450.0f, 300.0f);
-    button(2);                                               // after tab 1 and "+"
-    frames(30);
-    press(ImGuiKey_Enter);
-    frames(30);
-    check(screen_text().find("button_8") != std::string::npos, "the Paste button pastes");
-
     run("clear; echo in_the_first_$((1))");
-    click(450.0f, 300.0f);                                   // show the buttons
-    button(1);                                               // "+", after tab 1
-    check(SD.TERMINAL_THREADS.size() == 1, "\"+\" asks before it makes a console");
-    press(ImGuiKey_Enter);
+    check(SCREEN.new_console(SD), "a second console");
     frames(90, 30);
-    check(SD.TERMINAL_THREADS.size() == 2 && SD.PANEL_CONTROL.PANELS.TERMINAL_SELECTED == 1, "\"+\" opens a second console and shows it");
+    check(SD.TERMINAL_THREADS.size() == 2 && SD.PANEL_CONTROL.PANELS.TERMINAL_SELECTED == 1, "is made and shown");
     run("echo in_the_second_$((2))");
     check(screen_text().find("in_the_second_2") != std::string::npos && screen_text().find("in_the_first_1") == std::string::npos,
           "typing goes to the second console, which has its own screen");
-    check(SD.TERMINAL_THREADS.size() == 2, "Enter and space after a click on \"+\" do not press it again");
 
-    button(0);
-    check(SD.PANEL_CONTROL.PANELS.TERMINAL_SELECTED == 0 && screen_text().find("in_the_first_1") != std::string::npos,
-          "tab 1 goes back to the first console");
+    SD.PANEL_CONTROL.PANELS.TERMINAL_SELECTED = 0;
+    frames(60, 30);
+    check(screen_text().find("in_the_first_1") != std::string::npos, "back on the first console");
     run("echo back_$((3))");
     check(screen_text().find("back_3") != std::string::npos, "and typing goes to it");
 
-    for (int i = (int)SD.TERMINAL_THREADS.size(); i < 9; i++) { button(i); press(ImGuiKey_Enter); frames(60, 30); }
+    SD.PANEL_CONTROL.PANELS.TERMINAL_SELECTED = 1;
+    frames(60, 30);
+    for (int i = (int)SD.TERMINAL_THREADS.size(); i < 9; i++) { SCREEN.new_console(SD); frames(60, 30); }
     check(SD.TERMINAL_THREADS.size() == 9, "nine consoles can be opened");
-    button(9);                                               // where "+" would be: now Corpo
-    check(SD.TERMINAL_THREADS.size() == 9, "and no tenth");
-    if (SD.PANEL_CONTROL.COLOR_SELECT.void_color_v()) button(9);
+    check(SCREEN.new_console(SD) == false && SD.TERMINAL_THREADS.size() == 9, "and no tenth");
 
     // Alt and Left or Right slide to the console beside this one.
     {
@@ -819,7 +904,7 @@ int main()
         leftmost = 1.0e9f;
         for (const ImGuiWindow *window : ImGui::GetCurrentContext()->Windows)
         {
-          if (window->Active && std::strstr(window->Name, "/Console ") != nullptr && std::strstr(window->Name, "Buttons") == nullptr)
+          if (window->Active && std::strstr(window->Name, "/Console ") != nullptr)
           {
             leftmost = std::min(leftmost, window->Pos.x);
             drawn++;

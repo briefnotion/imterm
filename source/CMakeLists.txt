@@ -28,9 +28,6 @@ if(NOT EXISTS "${IMGUI_DIR}/imgui.h")
   message(FATAL_ERROR "Dear ImGui not found in ${IMGUI_DIR}.  Run:  git submodule update --init --depth 1")
 endif()
 
-# The Corpo and Theme buttons beside the tabs.  (widgets_terminal.cpp is shared with rasfled2, which does without them.)
-target_compile_definitions(imterm PRIVATE TERMINAL_THEME_BUTTONS)
-
 target_include_directories(imterm PRIVATE
   ${IMGUI_DIR}
   ${IMGUI_DIR}/backends
@@ -50,6 +47,7 @@ target_sources(imterm PRIVATE
   ../engine/src/emulator.cpp
   ../engine/src/width.cpp
   widgets_terminal.cpp
+  radial_menu.cpp
   main.cpp
 )
 

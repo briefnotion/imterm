@@ -32,6 +32,7 @@
 #include "cell_colors.h"
 #include "gesture.h"
 #include "ok_cancel.h"
+#include "radial_menu.h"
 
 // IMGui Includes
 #include "imgui.h"
@@ -48,15 +49,6 @@ class TERMINAL_SCREEN
 
   TIMED_IS_READY  CURSOR_BLINK;
   bool            CURSOR_ON = false;
-
-  // Buttons
-  TIMED_IS_READY SHOW_BUTTONS_TIMER;
-  bool SHOW_BUTTONS = false;
-  vector<BUTTON_TOGGLE_COLOR> BC_TERMINAL_SELECT_BUTTONS;
-  BUTTON_TOGGLE_COLOR BC_PASTE;
-#ifdef TERMINAL_THEME_BUTTONS
-  BUTTON_TOGGLE_COLOR BC_CORPO;               // (imterm: rasfled switches corpo mode from its own panels.)
-#endif
 
   // The room for text in a console panel, set by display() for display_terminal().
   ImVec2 AREA = ImVec2(0.0f, 0.0f);
@@ -105,14 +97,20 @@ class TERMINAL_SCREEN
 
   // imterm's own gestures.  A swipe left brings in the next console, right the one before; down makes a new one, up closes the one
   //  on the screen (not the only one).
-  void long_press(system_data &sdSysData);
+  // A long press puts up the radial menu (radial_menu.h), round the finger; moving onto an item and letting go does it.
+  enum { MENU_COPY = 1, MENU_PASTE = 2 };
+  RADIAL_MENU MENU;
+  TERMINAL*   MENU_FOR = nullptr;                   // The console it was opened on.  (Only compared.)
+
+  void long_press(TERMINAL &Term, ImVec2 At);
+  // The menu while it is up: what is under the pointer, doing what was chosen, and drawing it.
+  void menu_terminal(system_data &sdSysData, TERMINAL *Term, bool Held);
   void swipe(system_data &sdSysData, POINTER_GESTURE::DIRECTION Way);
 
-  void show_buttons(system_data &sdSysData);
 
   // --- Selecting, copying, pasting ---
   // With the mouse not a program's (or Shift held): drag selects, a double tap a word, a triple tap a line, and what is selected is
-  //  copied at once.  Ctrl+Shift+C or Ctrl+Insert copies it again; Ctrl+Shift+V, Shift+Insert, the middle button or the Paste button
+  //  copied at once.  Ctrl+Shift+C or Ctrl+Insert copies it again (as does Copy in the menu); Ctrl+Shift+V, Shift+Insert, the middle button or Paste in the menu
   //  pastes.  A copy a program asks for (OSC 52) goes to the clipboard too.
   struct TEXT_PLACE
   {
@@ -128,8 +126,7 @@ class TERMINAL_SCREEN
   unsigned long LAST_TAP_TIME = 0;
   ImVec2      LAST_TAP = ImVec2(0.0f, 0.0f);
   int         TAPS = 0;                             // 1, 2 (a word), 3 (a line)
-  bool          BUTTONS_DUE = false;                // A tap shows the buttons, once it is clear that no second tap is coming.
-  unsigned long DOUBLE_TAP_MS = 300;
+  unsigned long DOUBLE_TAP_MS = 300;          // A second tap within this of the first selects a word.
 
   void selection_range(TEXT_PLACE &First, TEXT_PLACE &Last) const;
   std::string selected_text(TERMINAL &Term);
@@ -186,6 +183,7 @@ class TERMINAL_SCREEN
   void close_exited(system_data &sdSysData);
 
   const OK_CANCEL_BOX& question_box() const { return ASK; }
+  const RADIAL_MENU& radial_menu() const { return MENU; }
 
   // Whether the last frame drawn was part of a slide: the program should then draw every frame it can.
   bool is_sliding() const { return SLIDING; }

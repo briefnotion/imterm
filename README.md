@@ -2,14 +2,15 @@
 
 **Alpha (0.2.0-alpha).**  It runs, but it is early: expect rough edges and missing features (see *Not done yet*).
 
-A terminal emulator drawn with [Dear ImGui](https://github.com/ocornut/imgui).  One window, up to nine terminals in tabs.
+A terminal emulator drawn with [Dear ImGui](https://github.com/ocornut/imgui).  One window, up to nine terminals side by side, made for a small
+touch screen and usable with a mouse and keyboard.
 
 - A real terminal: bash (or `$SHELL`) on a pty, a VT/xterm-style parser and screen (from [vtmux](https://github.com/briefnotion/vtmux)),
   UTF-8, wide characters, 256-color and 24-bit color, the alternate screen, scrollback (mouse wheel, `Shift+PageUp`...), a resizable window.
 - **ReGIS vector graphics** (as the VT340 had): programs such as [vtweather](https://github.com/briefnotion/vtweather) and
   [vtshow](https://github.com/briefnotion/vtshow) draw maps and scenes with lines, in the window, over the text.
 - **Color:** the cells' own colors, bold, italic, underline and the rest.  **Corpo mode** shows only white, a theme color and black.
-- **Tabs**, as in rasfled2: click the terminal to show them.  `Alt+Left` and `Alt+Right` slide from one to the next, as in vtmux.
+- **Several consoles**, made, closed and flipped through by swiping.  `Alt+Left` and `Alt+Right` slide from one to the next, as in vtmux.
 - It started as the console of **rasfled2**, taken out on its own, and went back into rasfled as its console.
   This is **generation 3**: vtmux's parser and screen, inside rasfled's widget structure.
 
@@ -32,40 +33,44 @@ katakana only) merged in, taken from `/usr/share/fonts/truetype/dejavu`, `.../tr
 fonts are skipped; at least DejaVu Sans Mono is
 needed for a good result, or ImGui's own font is used.
 
-Environment: `IMTERM_CORPO=red` (or another color) starts in corpo mode.  `IMTERM_PLATFORM=wayland` uses GLFW's Wayland backend (by default imterm asks for X11 /
+Environment: `IMTERM_CORPO=red` (or another color) starts in corpo mode (for now the only way to it).  `IMTERM_PLATFORM=wayland` uses GLFW's Wayland backend (by default imterm asks for X11 /
 XWayland: GLFW 3.4's Wayland backend crashes in `glfwTerminate` when the window closes).  `IMTERM_EXIT_AFTER_FRAMES=N` closes the window
 after N frames (for tests).
 
-Tabs: a click on the terminal shows the buttons (they go away again after 30 seconds): a number for each console, `+` for a new
-one (nine at most), `Paste`, then *Corpo* and *Theme*.  A console whose shell exits loses its tab; the last one closes the window.  The
-buttons lie over the top lines of text, and in a narrow window the right-hand ones are cut off.
+## Using it
 
-Sliding (from [vtmux](https://github.com/briefnotion/vtmux)): the consoles sit side by side in a row, in tab order.  `Alt+Left` and
-`Alt+Right` go to the one before or after, and round from either end to the other; a tab button or `+` slides there too.  One console
-takes a second, a longer way up to two, fast at first and slowing to a stop.  Only the one or two in view are drawn, each in its own bordered child
-panel.
-Keys typed during a slide go to the console being slid to.  A console that closes is replaced at once, without a slide.  Because
-imterm takes `Alt+Left` and `Alt+Right`, programs do not get them (`Ctrl+Left` / `Ctrl+Right` still move by words in bash).
+There are no buttons on the screen.  A finger arrives as the left mouse button, so everything below works with either.
 
-Mouse and touch (a finger arrives as the left button):
+| To | Touch or mouse | Keyboard |
+|---|---|---|
+| Go to the next console | swipe left | `Alt+Right` |
+| Go to the one before | swipe right | `Alt+Left` |
+| New console | swipe down, then **OK** | |
+| Close the one on the screen | swipe up, then **OK** | `exit` (not asked about) |
+| Menu: Copy, Paste | hold still half a second, move onto one, let go | |
+| Select | drag; double tap a word; triple tap a line | |
+| Copy again | **Copy** in the menu | `Ctrl+Shift+C`, `Ctrl+Insert` |
+| Paste | **Paste** in the menu; middle button | `Ctrl+Shift+V`, `Shift+Insert` |
+| Look back | mouse wheel; drag above the text while selecting | `Shift+PageUp`, `PageDown`, `Home`, `End` |
 
-- A program that asks for the mouse (htop, mc, vim with `mouse=a`) gets taps, drags, the right and middle buttons and the wheel.
-  Hold `Shift` to keep them from it.
-- When no program has the mouse (or with `Shift` held): **drag** selects, **double tap** a word, **triple tap** a line.  What is
-  selected is copied at once.  Dragging above or below the text goes on into the scrollback.  Start moving within half a second, or it
-  is a long press.
-- **Paste:** the `Paste` button, the middle button, `Ctrl+Shift+V` or `Shift+Insert`.  `Ctrl+Shift+C` or `Ctrl+Insert` copies the
-  selection again.  A program's own copy request (OSC 52) goes to the clipboard.
-- A tap brings up the buttons when no program has the mouse; a **long press** (half a second, held still) brings them up at any time.
-- A **swipe** (a quick flick) moves the consoles, which follow the finger: left brings in the next one, right the one before.
-  **Down** makes a new console beside this one (nine at most).  **Up closes the one on the screen**, with whatever is running in it;
-  the only console cannot be closed this way.  Long presses and swipes are never passed to programs.
-- Making a console (a swipe or `+`) and closing one are asked about first, **OK** or **Cancel** (`Enter` or `Esc`).  `exit` is not.
-- A new console pushes the old one off to the left and comes down from the top; a closed one (swiped up, or its shell exited) goes
-  up off the top and its neighbour comes in, much as in vtmux.
-`source/gesture.h` sorts a press into tap, long press, swipe or drag; its distances and times are at the top of the class.
+**Consoles** sit side by side in a row, and the row goes round from either end.  Moving takes a second (a longer way up to two), fast
+at first and slowing to a stop; only the one or two in view are drawn, each in its own bordered panel, and keys typed meanwhile go to the
+one being moved to.  A new console pushes the old one off to the left and comes down from the top, just to its right.  A closed one (or
+one whose shell exits) goes up off the top and its neighbour comes in.  The only console cannot be closed with a swipe; when its shell
+exits, the window closes.  Nine at most.  Because imterm takes `Alt+Left` and `Alt+Right`, programs do not get them (`Ctrl+Left` and
+`Ctrl+Right` still move by words in bash).
 
-Keys: the mouse wheel and `Shift+PageUp`, `Shift+PageDown`, `Shift+Home`, `Shift+End` look back through the scrollback; typing returns to the live screen.
+**Making and closing** by hand is asked about first, **OK** or **Cancel** (`Enter` or `Esc`).  Closing ends whatever is running in the
+console.
+
+**Swipe or drag:** a quick flick (over within a quarter second, 80 pixels or more) is a swipe; anything slower is a drag.  Start moving
+within half a second, or the press is a long one and brings up the menu.  These figures are at the top of `source/gesture.h`.
+
+**Selected text** is copied at once.  Typing, a tap, or a program writing over it takes the mark off.  A program's own copy request
+(OSC 52) goes to the clipboard too.  Pasted text is marked as a paste when the program asks for that (bash then waits for `Enter`).
+
+**Programs that ask for the mouse** (htop, mc, vim with `mouse=a`) get taps, drags, the right and middle buttons and the wheel.  Hold
+`Shift` to keep them from it, to select there (there is no way to do that by touch alone).  Long presses and swipes are never passed on.
 
 ## Layout
 
@@ -77,9 +82,12 @@ Keys: the mouse wheel and `Shift+PageUp`, `Shift+PageDown`, `Shift+Home`, `Shift
 | `source/terminal.cpp`, `.h` | new | `TERMINAL`: the shell on a pty, the reader thread, the lock, the size.  Same public face as rasfled's (`create`, `send_command`, `get_mutex`, `get_line_text`, `SHELL_EXITED`, `PLOT`...) |
 | `source/regis_plot.h`, `regis_draw.h` | rasfled2, unchanged | ReGIS vector shapes, kept in step with the text through the emulator's listener |
 | `source/ok_cancel.h` | new, goes with the widget | `OK_CANCEL_BOX`: a question with OK and Cancel, for any routine that wants a yes |
+| `source/radial_menu.cpp`, `.h` | new, goes with the widget | `RADIAL_MENU`: items in a ring round a press, with items of their own on rings further out.  Knows nothing of the terminal |
 | `source/gesture.h` | new, goes with the widget | `POINTER_GESTURE`: tap, long press, swipe or drag |
 | `source/animate.h` | new, goes with the widget | `ANIMATE_VALUE`: a number that moves to a new value over a set time, "whoosh and stop" or straight, timed by the clock.  Anything can use it |
-| `source/widgets_terminal.cpp`, `.h` | shared with rasfled2 | the ImGui widget: one entry (`display`), the tabs, layered drawing.  Written to be copied into rasfled2 as it is: what only imterm has (*Corpo*, *Theme*) is inside `TERMINAL_THEME_BUTTONS` |
+| `source/widgets_terminal.cpp`, `.h` | shared with rasfled2 | the ImGui widget: one entry (`display`), the consoles, gestures, layered drawing.  Written to be copied into rasfled2 as it is |
+| `source/cell_colors.h`, `corpo_colors.h` | new, goes with the widget | what color each cell is drawn in, and the corpo mode scale |
+| `source/screen4.cpp`, `.h` | rasfled2 | the colors of windows, panels and buttons.  imterm only: rasfled has its own |
 | `source/system.h`, `widgets.h`, `screen4_helper.*` | small stand-ins | what the widget uses, same names as rasfled (the consoles are the list `TERMINAL_THREADS`) |
 | `source/main.cpp` | new | GLFW window, fonts, frame loop |
 | `legacy_rasfled/` | rasfled2 (9ca4f62) | the old hand-written terminal engine.  Not built.  Kept for reference |
@@ -144,8 +152,8 @@ fade to; a letter on a terminal screen cannot, so its own color is placed by bri
 (`source/corpo_colors.h` has the levels).  A letter that would land too close to its background is moved to black or white.  ReGIS lines
 are put on the same scale.
 
-The *Corpo* button switches it (`COLOR_SELECT.toggle_void_color`, as in rasfled), *Theme* steps through the named colors, and
-`IMTERM_CORPO=red|orange|yellow|green|cyan|blue|purple|pink|white|grey|RRGGBB` starts in it.  The theme color and the change of theme
+`IMTERM_CORPO=red|orange|yellow|green|cyan|blue|purple|pink|white|grey|RRGGBB` starts in it; there is no switch for it on the screen
+at present.  The theme color and the change of theme
 fade by rasfled's `NEO_COLOR` classes (copied unchanged into `screen4_helper.*`), and so does the change into and out of corpo mode;
 the frame time is set once per main loop.
 
@@ -184,6 +192,8 @@ Width is cropped, not reflowed (the engine's rule): a line cut by a narrower win
 
 ## Not done yet
 
+- The gesture timings and distances have not been tuned on a touch screen.
+- The menu has only Copy and Paste, and there is no switch for corpo mode on the screen.
 - No middle-click "primary selection": there is one clipboard.
 - No reflow on width changes.
 - Sixel pictures are off (so vtmux, which draws pictures as Sixel, shows none inside imterm: see vtmux/TODO.md).
