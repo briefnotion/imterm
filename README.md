@@ -257,6 +257,22 @@ Only ideas, nothing here is started. They are tied to the cyberdeck console, if 
   Watch for `sudo nano` showing up as `sudo`, and a script that starts a program showing up as the script.
 - **Paths to other consoles and straight to the deck** (gen 3).
 - **Direct in and out to the Pi's pin control, through a module in the deck** (gen 4).
+- **An ImGui layer, like Sixel and ReGIS but for ImGui apps.** An app built with a small "remote" backend sends its draw list (triangles, clip
+  rectangles, texture ids, in a format of our own so ImGui versions on the two sides need not match) down the pty as one escape sequence, and only
+  when the frame changed. imterm draws it inside the console, clipped to the console's area, and sends back the mouse, keys and window size as
+  escape sequences. The app runs as its own process, so a crash cannot take the host down. At startup the app learns whether it is inside imterm
+  (an environment variable imterm sets, or a query it answers); if not, as in gnome-terminal, it opens its own window as a desktop app. Swipes keep
+  working: imterm sees the touch first, the app gets a press, and if the gesture turns out to be a swipe it gets a cancel. Vertical drags could be
+  claimed by the app. Hard parts: check every draw list before drawing it (indices, sizes, counts) so a buggy app cannot crash the host; send
+  textures once; raise the engine's limit on escape string size; anything between (tmux, vtmux) must pass the sequence through; colours are baked
+  in, so Corpo mode would need the app to ask the host for the theme. Decode on the console's reader thread and hand the host a finished frame,
+  so the main loop never waits. Start small: one full-screen app, text and rectangles, mouse only.
+- **The same layer over ssh, from a Windows imterm.** Because the layer travels in the pty stream, an ImGui app run on a Linux machine through ssh
+  would be drawn by imterm on the Windows PC, with the app's work done on Linux and only the drawing on Windows (a draw list is much lighter than
+  pixels). The environment variable does not cross ssh, so the query is needed. Windows needs a way to talk to the remote: either ConPTY running
+  ssh.exe (it may mangle or drop unknown escape sequences) or an ssh library such as libssh2, giving a raw channel, which is safer. imterm today
+  uses forkpty, so the transport would become a choice: local pty, ConPTY, or ssh channel. Compress the draw lists (LZ4 or zstd, only changed
+  frames, textures cached by hash); a remote host is less trusted than a local one, so the limits on what a draw list may ask for matter more.
 
 ## License
 
