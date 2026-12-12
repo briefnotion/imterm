@@ -245,6 +245,19 @@ Width is cropped, not reflowed (the engine's rule): a line cut by a narrower win
 - No reflow on width changes.
 - Sixel pictures are off (so vtmux, which draws pictures as Sixel, shows none inside imterm: see vtmux/TODO.md).
 
+## Future ideas
+
+Only ideas, nothing here is started. They are tied to the cyberdeck console, if it takes off.
+
+- **Menus that know what is running** (gen 2). The console knows its shell and whether a full-screen program is up, but not what is running at the
+  prompt. Asking the pty for its foreground process group (`tcgetpgrp`, no waiting) would tell a prompt from a program, and `/proc` gives the
+  program's name. Items could then grey out while a program runs, and a menu could be picked by program name: nano gets cut, paste and Ctrl+X,
+  micro gets cut, paste and Ctrl+Q, each with its search and replace, vtweather gets only Quit; the usual menu stays for the prompt. It needs a
+  third kind of item that sends named keys (`ctrl+x`, `esc`), since text items strip control characters on purpose, and profiles in the JSON file.
+  Watch for `sudo nano` showing up as `sudo`, and a script that starts a program showing up as the script.
+- **Paths to other consoles and straight to the deck** (gen 3).
+- **Direct in and out to the Pi's pin control, through a module in the deck** (gen 4).
+
 ## License
 
 imterm is free software under the **GNU General Public License, version 3** (see `LICENSE`), because it contains the vtmux engine (GPL-3).
