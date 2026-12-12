@@ -785,12 +785,147 @@ static std::string mouse_report(int Button, int Col, int Row, bool Release, bool
   return std::string("\x1B[M") + (char)(32 + old_code) + (char)(33 + Col) + (char)(33 + Row);
 }
 
+void TERMINAL_SCREEN::set_menu_file(const std::string &Path)
+{
+  MENU_CONFIG.set_file(Path);
+  MENU_LOADED = false;
+}
+
+void TERMINAL_SCREEN::add_action(const std::string &Key, const std::string &Label, std::function<void()> Run)
+{
+  for (MENU_ACTION &action : MENU_ACTIONS)
+  {
+    if (action.KEY == Key)
+    {
+      action.LABEL = Label;
+      action.RUN = std::move(Run);
+      return;
+    }
+  }
+  MENU_ACTIONS.push_back({Key, Label, std::move(Run)});
+}
+
+std::vector<RADIAL_ACTION_INFO> TERMINAL_SCREEN::action_infos() const
+{
+  std::vector<RADIAL_ACTION_INFO> infos = {{"copy", "Copy"}, {"paste", "Paste"}};
+  for (const MENU_ACTION &action : MENU_ACTIONS)
+  {
+    infos.push_back({action.KEY, action.LABEL});
+  }
+  return infos;
+}
+
+bool TERMINAL_SCREEN::action_enabled(const std::string &Key, TERMINAL &Term) const
+{
+  if (Key == "copy")
+  {
+    return SELECT_TERM == &Term && SELECT_TEXT.empty() == false;
+  }
+  if (Key == "paste")
+  {
+    const char *clipboard = ImGui::GetClipboardText();
+    return clipboard != nullptr && clipboard[0] != '\0';
+  }
+  for (const MENU_ACTION &action : MENU_ACTIONS)
+  {
+    if (action.KEY == Key)
+    {
+      return true;
+    }
+  }
+  return false;                                       // (named in the file, but not something this program has)
+}
+
+void TERMINAL_SCREEN::run_action(const std::string &Key, TERMINAL &Term)
+{
+  if (action_enabled(Key, Term) == false)
+  {
+    return;
+  }
+  if (Key == "copy")
+  {
+    ImGui::SetClipboardText(SELECT_TEXT.c_str());
+  }
+  else if (Key == "paste")
+  {
+    paste_clipboard(Term);
+  }
+  else
+  {
+    for (const MENU_ACTION &action : MENU_ACTIONS)
+    {
+      if (action.KEY == Key && action.RUN)
+      {
+        action.RUN();
+      }
+    }
+  }
+}
+
+int TERMINAL_SCREEN::menu_target(MENU_TARGET::DO What, const std::vector<int> &Path)
+{
+  MENU_TARGETS.push_back({What, Path});
+  return (int)MENU_TARGETS.size() - 1;
+}
+
+std::vector<RADIAL_ITEM> TERMINAL_SCREEN::menu_list(TERMINAL &Term, const std::vector<MENU_ENTRY> &Items, const std::vector<int> &Parent)
+{
+  const std::vector<RADIAL_ACTION_INFO> infos = action_infos();
+  std::vector<RADIAL_ITEM> out;
+
+  for (int i = 0; i < (int)Items.size(); i++)
+  {
+    const MENU_ENTRY &entry = Items[(size_t)i];
+    std::vector<int> path = Parent;
+    path.push_back(i);
+
+    RADIAL_ITEM item;
+    item.ID = menu_target(MENU_TARGET::DO::RUN, path);
+    if (entry.TYPE == MENU_ENTRY::TYPE_OF::INTERNAL)
+    {
+      item.LABEL = entry.ACTION;
+      for (const RADIAL_ACTION_INFO &info : infos)
+      {
+        if (info.KEY == entry.ACTION)
+        {
+          item.LABEL = info.LABEL;
+        }
+      }
+      item.ENABLED = action_enabled(entry.ACTION, Term);
+    }
+    else
+    {
+      item.LABEL = entry.NAME;
+      if (entry.SUB)
+      {
+        item.ITEMS = menu_list(Term, entry.ITEMS, path);
+      }
+    }
+    out.push_back(std::move(item));
+  }
+
+  // The last in every ring: a "+", for a new item here, or to change the menu.
+  const bool room = (int)Items.size() < RADIAL_CONFIG::MAX_ITEMS;
+  RADIAL_ITEM plus;
+  plus.LABEL = "+";
+  plus.ID = menu_target(MENU_TARGET::DO::EDIT, {});
+  plus.ITEMS.push_back({"Command", menu_target(MENU_TARGET::DO::ADD_COMMAND, Parent), room});
+  plus.ITEMS.push_back({"Internal", menu_target(MENU_TARGET::DO::ADD_INTERNAL, Parent), room});
+  plus.ITEMS.push_back({"Edit", menu_target(MENU_TARGET::DO::EDIT, {})});
+  out.push_back(std::move(plus));
+  return out;
+}
+
 void TERMINAL_SCREEN::long_press(system_data &sdSysData, TERMINAL &Term, ImVec2 At)
 {
-  const char *clipboard = ImGui::GetClipboardText();
-  std::vector<RADIAL_ITEM> items;
-  items.push_back({"Copy", MENU_COPY, SELECT_TERM == &Term && SELECT_TEXT.empty() == false});
-  items.push_back({"Paste", MENU_PASTE, clipboard != nullptr && clipboard[0] != '\0'});
+  if (MENU_LOADED == false)
+  {
+    MENU_CONFIG.load();
+    MENU_LOADED = true;
+  }
+  MENU_TARGETS.clear();
+  MENU_TARGETS.push_back({});
+  std::vector<RADIAL_ITEM> items = menu_list(Term, MENU_CONFIG.ITEMS, {});
 
   const ImVec2 corner = ImGui::GetWindowPos();
   const ImVec2 size = ImGui::GetWindowSize();
@@ -800,32 +935,47 @@ void TERMINAL_SCREEN::long_press(system_data &sdSysData, TERMINAL &Term, ImVec2 
   MENU_FOR = &Term;
 }
 
-void TERMINAL_SCREEN::menu_terminal(system_data &sdSysData, TERMINAL *Term, bool Held)
+void TERMINAL_SCREEN::run_menu_item(system_data &sdSysData, TERMINAL &Term, const MENU_TARGET &Target)
 {
-  if (MENU.is_open() == false)
+  (void)sdSysData;
+  switch (Target.WHAT)
   {
-    return;
+    case MENU_TARGET::DO::ADD_COMMAND:
+      MENU_EDITOR.add(Target.PATH, true);
+      break;
+    case MENU_TARGET::DO::ADD_INTERNAL:
+      MENU_EDITOR.add(Target.PATH, false);
+      break;
+    case MENU_TARGET::DO::EDIT:
+      MENU_EDITOR.edit_menu();
+      break;
+    case MENU_TARGET::DO::RUN:
+    {
+      const MENU_ENTRY *entry = MENU_CONFIG.entry_at(Target.PATH);
+      if (entry == nullptr)
+      {
+        break;
+      }
+      if (entry->TYPE == MENU_ENTRY::TYPE_OF::INTERNAL)
+      {
+        run_action(entry->ACTION, Term);
+      }
+      else if (entry->SUB == false || entry->ITEMS.empty() == false)
+      {
+        // Lines typed at the prompt, each ended with Enter where it is meant to be.
+        clear_selection();
+        for (const std::string &line : MENU_CONFIG.steps(Target.PATH))
+        {
+          Term.send_command(line);
+        }
+      }
+      break;
+    }
   }
-  if (Term == nullptr || Term != MENU_FOR)
-  {
-    MENU.close();
-    return;
-  }
+}
 
-  const int chosen = MENU.update(ImGui::GetIO().MousePos, Held);
-  if (chosen == MENU_COPY && SELECT_TERM == Term && SELECT_TEXT.empty() == false)
-  {
-    ImGui::SetClipboardText(SELECT_TEXT.c_str());
-  }
-  else if (chosen == MENU_PASTE)
-  {
-    paste_clipboard(*Term);
-  }
-  if (MENU.is_open() == false)
-  {
-    return;
-  }
-
+RADIAL_STYLE TERMINAL_SCREEN::menu_style(system_data &sdSysData) const
+{
   // Blue, and red for the one under the finger, as the buttons here have been; in corpo mode the theme color.
   RADIAL_STYLE style;
   ImVec4 item = ImVec4(0.1f, 0.1f, 0.9f, 0.95f);
@@ -842,7 +992,38 @@ void TERMINAL_SCREEN::menu_terminal(system_data &sdSysData, TERMINAL *Term, bool
   style.EDGE = ImGui::GetColorU32(ImGuiCol_Border);        // (a hint of an edge)
   style.TEXT = ImGui::GetColorU32(ImGuiCol_Text);
   style.TEXT_DISABLED = ImGui::GetColorU32(ImGuiCol_TextDisabled);
-  MENU.draw(ImGui::GetForegroundDrawList(), style);
+  return style;
+}
+
+void TERMINAL_SCREEN::menu_terminal(system_data &sdSysData, TERMINAL *Term, bool Held, bool Active)
+{
+  if (MENU.is_open() == false)
+  {
+    return;
+  }
+  if (Term == nullptr || Term != MENU_FOR)
+  {
+    MENU.close();
+    return;
+  }
+  // Waiting for taps, and one away from the console: away.
+  if (MENU.sticky() && Active == false && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+  {
+    MENU.close();
+    return;
+  }
+
+  const int chosen = MENU.update(ImGui::GetIO().MousePos, Held);
+  if (chosen > 0 && chosen < (int)MENU_TARGETS.size())
+  {
+    const MENU_TARGET target = MENU_TARGETS[(size_t)chosen];
+    run_menu_item(sdSysData, *Term, target);
+  }
+  if (MENU.is_open() == false)
+  {
+    return;
+  }
+  MENU.draw(ImGui::GetForegroundDrawList(), menu_style(sdSysData));
 }
 
 void TERMINAL_SCREEN::turn_console(system_data &sdSysData, int Step)
@@ -1301,6 +1482,13 @@ void TERMINAL_SCREEN::pointer_terminal(system_data &sdSysData, TERMINAL *Term, b
     clear_selection();
   }
 
+  // The radial menu, once it waits for taps, has the pointer to itself: no gestures meanwhile.
+  if (MENU.sticky())
+  {
+    menu_terminal(sdSysData, Term, Active && ImGui::IsMouseDown(ImGuiMouseButton_Left), Active);
+    return;
+  }
+
   // The left button, and a finger.
   POINTER_EVENTS.clear();
   POINTER.update(time, Active && ImGui::IsMouseDown(ImGuiMouseButton_Left), io.MousePos.x, io.MousePos.y, POINTER_EVENTS);
@@ -1381,7 +1569,7 @@ void TERMINAL_SCREEN::pointer_terminal(system_data &sdSysData, TERMINAL *Term, b
     SELECT_HEAD = place(io.MousePos.x, io.MousePos.y);
   }
 
-  menu_terminal(sdSysData, Term, Active && ImGui::IsMouseDown(ImGuiMouseButton_Left));
+  menu_terminal(sdSysData, Term, Active && ImGui::IsMouseDown(ImGuiMouseButton_Left), Active);
   if (MENU.is_open())
   {
     return;                                         // the pointer is the menu's
@@ -1514,7 +1702,7 @@ void TERMINAL_SCREEN::display(system_data &sdSysData)
 
       // Alt and Left or Right: the console before or after, round and round (as in vtmux).
       const ImGuiIO &io = ImGui::GetIO();
-      if (io.KeyAlt && io.KeyCtrl == false && io.KeyShift == false && ASK.is_open() == false)
+      if (io.KeyAlt && io.KeyCtrl == false && io.KeyShift == false && ASK.is_open() == false && MENU_EDITOR.is_open() == false)
       {
         if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, false))
         {
@@ -1614,16 +1802,19 @@ void TERMINAL_SCREEN::display(system_data &sdSysData)
     pointer_terminal(sdSysData, count > 0 ? sdSysData.TERMINAL_THREADS[selected].get() : nullptr, pointer_hovered, pointer_active);
 
     // A question, over everything.  The keys are its own while it is up, and in the frame it is answered.
-    const bool asking = ASK.is_open();
+    //  (So are the radial menu's forms.)
+    const bool asking = ASK.is_open() || MENU_EDITOR.is_open();
     const ImVec2 corner = ImGui::GetWindowPos();
-    answer_question(sdSysData, ImVec2(corner.x + panel_size.x * 0.5f, corner.y + panel_size.y * 0.5f));
-    if (asking || ASK.is_open())
+    const ImVec2 middle = ImVec2(corner.x + panel_size.x * 0.5f, corner.y + panel_size.y * 0.5f);
+    answer_question(sdSysData, middle);
+    MENU_EDITOR.draw(MENU_CONFIG, action_infos(), sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON, middle, panel_size, menu_style(sdSysData));
+    if (asking || ASK.is_open() || MENU_EDITOR.is_open())
     {
       ImGui::GetIO().InputQueueCharacters.clear();
     }
 
     // Last, so that a console just selected gets the keys.
-    if (sdSysData.TERMINAL_THREADS.size() > 0 && asking == false && ASK.is_open() == false)
+    if (sdSysData.TERMINAL_THREADS.size() > 0 && asking == false && ASK.is_open() == false && MENU_EDITOR.is_open() == false)
     {
       keyboard_terminal(sdSysData, *sdSysData.TERMINAL_THREADS[selected]);
     }

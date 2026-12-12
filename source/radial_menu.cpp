@@ -4,39 +4,75 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 #include <utility>
 
 namespace
 {
   const float PI = 3.14159265f;
 
-  // How many rings the items need.
-  int depth(const std::vector<RADIAL_ITEM> &Items)
-  {
-    int deepest = 0;
-    for (const RADIAL_ITEM &item : Items)
-    {
-      deepest = std::max(deepest, depth(item.ITEMS));
-    }
-    return Items.empty() ? 0 : deepest + 1;
-  }
-
   ImVec2 at(ImVec2 Middle, float Radius, float Angle)
   {
     return ImVec2(Middle.x + std::cos(Angle) * Radius, Middle.y + std::sin(Angle) * Radius);
   }
+
+  // The label cut short, with two dots, to fit.
+  std::string fitted(const std::string &Label, float Room)
+  {
+    std::string text = Label;
+    if (ImGui::CalcTextSize(text.c_str()).x <= Room)
+    {
+      return text;
+    }
+    while (text.size() > 1)
+    {
+      do
+      {
+        text.pop_back();
+      } while (text.size() > 1 && ((unsigned char)text.back() & 0xC0) == 0x80);      // (not half of a letter)
+      if (ImGui::CalcTextSize((text + "..").c_str()).x <= Room)
+      {
+        break;
+      }
+    }
+    return text + "..";
+  }
+}
+
+float RADIAL_MENU::far(std::vector<int> &Path) const
+{
+  const ARC ring = arc(Path, (int)Path.size());
+  if (ring.ITEMS == nullptr)
+  {
+    return 0.0f;
+  }
+  float most = ring.OUTER;
+  for (size_t i = 0; i < ring.ITEMS->size(); i++)
+  {
+    if ((*ring.ITEMS)[i].ITEMS.empty() == false)
+    {
+      Path.push_back((int)i);
+      most = std::max(most, far(Path));
+      Path.pop_back();
+    }
+  }
+  return most;
 }
 
 void RADIAL_MENU::open(std::vector<RADIAL_ITEM> Items, ImVec2 Press, ImVec2 Area_Min, ImVec2 Area_Max)
 {
   ITEMS = std::move(Items);
   PATH.clear();
+  HOVER.clear();
   PRESS = Press;
   MOVED = false;
+  STICKY = false;
+  WAS_HELD = false;
   OPEN = ITEMS.empty() == false;
 
   // Round the press, but all of it (every ring it can show) inside the area where that can be.
-  const float reach = HOLE + WIDTH * (float)depth(ITEMS);
+  std::vector<int> scratch;
+  const float reach = OPEN ? far(scratch) : 0.0f;
   auto inside = [reach](float Value, float Low, float High)
   {
     return High - Low < reach * 2.0f ? (Low + High) * 0.5f : std::clamp(Value, Low + reach, High - reach);
@@ -55,6 +91,9 @@ RADIAL_MENU::ARC RADIAL_MENU::arc(const std::vector<int> &Path, int Level) const
   ring.ITEMS = &ITEMS;
   ring.SPAN = PI * 2.0f / (float)ITEMS.size();
   ring.START = PI - ring.SPAN * 0.5f;
+  // A ring is a ring's width across, and goes far enough out for its items to each be that wide along it.
+  ring.INNER = std::max(HOLE, (float)ITEMS.size() * WIDTH / (PI * 2.0f) - WIDTH * 0.5f);
+  ring.OUTER = ring.INNER + WIDTH;
 
   // Each ring further out: the items of the one before, next to it.
   for (int level = 1; level <= Level; level++)
@@ -69,9 +108,12 @@ RADIAL_MENU::ARC RADIAL_MENU::arc(const std::vector<int> &Path, int Level) const
     ARC next;
     next.ITEMS = &(*ring.ITEMS)[(size_t)parent].ITEMS;
     // Each about a ring's width and a bit along, as far as they go round.
-    const float radius = HOLE + WIDTH * ((float)level + 0.5f);
     const float count = (float)next.ITEMS->size();
-    next.SPAN = std::min(PI * 2.0f / count, WIDTH * 1.2f / radius);
+    const float along = WIDTH * 1.2f;
+    next.INNER = std::max(ring.OUTER, count * along / (PI * 2.0f) - WIDTH * 0.5f);
+    next.OUTER = next.INNER + WIDTH;
+    const float radius = next.INNER + WIDTH * 0.5f;
+    next.SPAN = std::min(PI * 2.0f / count, along / radius);
     next.START = towards - next.SPAN * count * 0.5f;
     ring = next;
   }
@@ -98,18 +140,18 @@ std::vector<int> RADIAL_MENU::under(ImVec2 Pointer) const
   const float dx = Pointer.x - MIDDLE.x;
   const float dy = Pointer.y - MIDDLE.y;
   const float radius = std::sqrt(dx * dx + dy * dy);
-  if (radius < HOLE)
-  {
-    return {};
-  }
   const float angle = std::atan2(dy, dx);
-  const int ring = (int)((radius - HOLE) / WIDTH);
 
-  // Further out: along the items that led here, the deepest ring that has an item at this angle.  (Past the last ring counts as
-  //  on it: a finger overshoots.)
-  for (int level = std::min(ring, (int)PATH.size()); level > 0; level--)
+  // Along the items that led here, the deepest ring that has an item at this angle, from the radius inwards.  (Past the last ring
+  //  counts as on it: a finger overshoots.)
+  for (int level = (int)PATH.size(); level >= 0; level--)
   {
-    const int item = item_at(arc(PATH, level), angle);
+    const ARC ring = arc(PATH, level);
+    if (ring.ITEMS == nullptr || radius < ring.INNER)
+    {
+      continue;
+    }
+    const int item = item_at(ring, angle);
     if (item >= 0)
     {
       std::vector<int> path(PATH.begin(), PATH.begin() + level);
@@ -117,9 +159,7 @@ std::vector<int> RADIAL_MENU::under(ImVec2 Pointer) const
       return path;
     }
   }
-
-  const int item = item_at(arc(PATH, 0), angle);
-  return item >= 0 ? std::vector<int>{item} : std::vector<int>();
+  return {};
 }
 
 int RADIAL_MENU::update(ImVec2 Pointer, bool Held)
@@ -128,12 +168,17 @@ int RADIAL_MENU::update(ImVec2 Pointer, bool Held)
   {
     return 0;
   }
+  if (STICKY)
+  {
+    return tap(Pointer, Held);
+  }
 
   if (std::fabs(Pointer.x - PRESS.x) > STILL || std::fabs(Pointer.y - PRESS.y) > STILL)
   {
     MOVED = true;
   }
   PATH = MOVED ? under(Pointer) : std::vector<int>();
+  HOVER = PATH;
 
   if (Held)
   {
@@ -147,7 +192,79 @@ int RADIAL_MENU::update(ImVec2 Pointer, bool Held)
   }
   const ARC ring = arc(PATH, (int)PATH.size() - 1);
   const RADIAL_ITEM &item = (*ring.ITEMS)[(size_t)PATH.back()];
-  return item.ENABLED && item.ITEMS.empty() ? item.ID : 0;
+  if (item.ENABLED == false)
+  {
+    return 0;
+  }
+  if (item.ITEMS.empty() == false)
+  {
+    // Let go on one with items of its own: they stay up, for taps.
+    OPEN = true;
+    STICKY = true;
+    WAS_HELD = false;
+    HOVER.clear();
+    return 0;
+  }
+  return item.ID;
+}
+
+int RADIAL_MENU::tap(ImVec2 Pointer, bool Held)
+{
+  if (Held)
+  {
+    WAS_HELD = true;
+    HOVER = under(Pointer);
+    return 0;
+  }
+  HOVER.clear();
+  if (WAS_HELD == false)
+  {
+    return 0;
+  }
+  WAS_HELD = false;
+
+  const float dx = Pointer.x - MIDDLE.x;
+  const float dy = Pointer.y - MIDDLE.y;
+  const float radius = std::sqrt(dx * dx + dy * dy);
+
+  // The middle: back a ring, and from the first one, away.
+  if (radius < arc(PATH, 0).INNER)
+  {
+    if (PATH.empty())
+    {
+      close();
+    }
+    else
+    {
+      PATH.pop_back();
+    }
+    return 0;
+  }
+  // Well outside all of it: away.
+  if (radius > arc(PATH, (int)PATH.size()).OUTER + WIDTH * 0.5f)
+  {
+    close();
+    return 0;
+  }
+
+  const std::vector<int> path = under(Pointer);
+  if (path.empty())
+  {
+    return 0;
+  }
+  const ARC ring = arc(path, (int)path.size() - 1);
+  const RADIAL_ITEM &item = (*ring.ITEMS)[(size_t)path.back()];
+  if (item.ENABLED == false)
+  {
+    return 0;
+  }
+  if (item.ITEMS.empty() == false)
+  {
+    PATH = path;
+    return 0;
+  }
+  close();
+  return item.ID;
 }
 
 ImVec2 RADIAL_MENU::spot(const std::vector<int> &Path) const
@@ -158,7 +275,7 @@ ImVec2 RADIAL_MENU::spot(const std::vector<int> &Path) const
   }
   const int level = (int)Path.size() - 1;
   const ARC ring = arc(Path, level);
-  return at(MIDDLE, HOLE + WIDTH * ((float)level + 0.5f), ring.START + ring.SPAN * ((float)Path.back() + 0.5f));
+  return at(MIDDLE, (ring.INNER + ring.OUTER) * 0.5f, ring.START + ring.SPAN * ((float)Path.back() + 0.5f));
 }
 
 void RADIAL_MENU::draw(ImDrawList *List, const RADIAL_STYLE &Style) const
@@ -168,6 +285,17 @@ void RADIAL_MENU::draw(ImDrawList *List, const RADIAL_STYLE &Style) const
     return;
   }
 
+  // Up for taps: the middle is a button too, back a ring, or away.
+  if (STICKY)
+  {
+    const float hole = arc(PATH, 0).INNER - 2.0f;
+    List->AddCircleFilled(MIDDLE, hole, Style.ITEM, 32);
+    List->AddCircle(MIDDLE, hole, Style.EDGE, 32, 1.0f);
+    const char *back = PATH.empty() ? "X" : "<";
+    const ImVec2 size = ImGui::CalcTextSize(back);
+    List->AddText(ImVec2(std::round(MIDDLE.x - size.x * 0.5f), std::round(MIDDLE.y - size.y * 0.5f)), Style.TEXT, back);
+  }
+
   for (int level = 0; level <= (int)PATH.size(); level++)
   {
     const ARC ring = arc(PATH, level);
@@ -175,13 +303,14 @@ void RADIAL_MENU::draw(ImDrawList *List, const RADIAL_STYLE &Style) const
     {
       break;
     }
-    const float inner = HOLE + WIDTH * (float)level + 2.0f;
-    const float outer = HOLE + WIDTH * (float)(level + 1) - 2.0f;
+    const float inner = ring.INNER + 2.0f;
+    const float outer = ring.OUTER - 2.0f;
 
     for (int i = 0; i < (int)ring.ITEMS->size(); i++)
     {
       const RADIAL_ITEM &item = (*ring.ITEMS)[(size_t)i];
-      const bool pointed = level < (int)PATH.size() && PATH[(size_t)level] == i && item.ENABLED;
+      const bool pointed = item.ENABLED && ((level < (int)PATH.size() && PATH[(size_t)level] == i) ||
+                                             (level < (int)HOVER.size() && HOVER[(size_t)level] == i));
 
       // The piece of the ring, with a little room to its neighbours.
       const float from = ring.START + ring.SPAN * (float)i + 0.02f;
@@ -198,9 +327,10 @@ void RADIAL_MENU::draw(ImDrawList *List, const RADIAL_STYLE &Style) const
       }
 
       const ImVec2 middle_of_it = at(MIDDLE, (inner + outer) * 0.5f, (from + to) * 0.5f);
-      const ImVec2 size = ImGui::CalcTextSize(item.LABEL.c_str());
+      const std::string label = fitted(item.LABEL, WIDTH * 1.15f);
+      const ImVec2 size = ImGui::CalcTextSize(label.c_str());
       List->AddText(ImVec2(std::round(middle_of_it.x - size.x * 0.5f), std::round(middle_of_it.y - size.y * 0.5f)),
-                    item.ENABLED ? Style.TEXT : Style.TEXT_DISABLED, item.LABEL.c_str());
+                    item.ENABLED ? Style.TEXT : Style.TEXT_DISABLED, label.c_str());
       if (item.ITEMS.empty() == false)                          // there is more beyond: a dot towards the outside
       {
         List->AddCircleFilled(at(MIDDLE, outer - 7.0f, (from + to) * 0.5f), 3.0f, Style.TEXT);

@@ -10,6 +10,8 @@
 #include <string>
 #include <thread>
 #include <chrono>
+#include <sys/stat.h>
+#include <cstdlib>
 
 #include "imgui_internal.h"
 #include "../source/system.h"
@@ -640,6 +642,301 @@ int main()
     check(was_open && menu.is_open() == false && has("not_8") == false, "menu: let go without moving does nothing");
     hold_and_choose(cell(40, 14), 0);
     check(clipboard() == "echo not_$((4+4))", "menu: with nothing selected, Copy is off");
+  }
+
+  // The rings grow with their items, and a ring opened by letting go on its parent waits for taps.
+  {
+    RADIAL_MENU menu;
+    const ImVec2 low(0.0f, 0.0f), high(1200.0f, 900.0f), press(600.0f, 450.0f);
+    auto far = [](ImVec2 a, ImVec2 b) { return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)); };
+    auto many = [](int n)
+    {
+      std::vector<RADIAL_ITEM> list;
+      for (int i = 0; i < n; i++) list.push_back({"I" + std::to_string(i), i + 1});
+      return list;
+    };
+    menu.open(many(3), press, low, high);
+    const float radius_3 = far(menu.spot({0}), menu.middle());
+    menu.open(many(12), press, low, high);
+    const float radius_12 = far(menu.spot({0}), menu.middle());
+    check(radius_12 > radius_3 + 40.0f, "menu: the more items in a ring, the bigger the ring");
+    check(far(menu.spot({0}), menu.spot({1})) >= menu.WIDTH * 0.95f, "menu: and each is still a finger wide");
+
+    auto items = []()
+    {
+      std::vector<RADIAL_ITEM> list;
+      list.push_back({"A", 1});
+      list.push_back({"Sub", 2, true, {{"S1", 21}, {"S2", 22, true, {{"T1", 221}, {"T2", 222}}}, {"S3", 23, false}}});
+      list.push_back({"B", 3});
+      return list;
+    };
+    auto sticky_menu = [&]()
+    {
+      menu.open(items(), press, low, high);
+      menu.update(press, true);
+      menu.update(menu.spot({1}), true);
+      return menu.update(menu.spot({1}), false);
+    };
+    auto tap = [&](ImVec2 at) { menu.update(at, true); return menu.update(at, false); };
+
+    check(sticky_menu() == 0 && menu.is_open() && menu.sticky() && menu.path() == std::vector<int>{1},
+          "menu: let go on one with items of its own: they stay up, for taps");
+    check(tap(menu.spot({1, 0})) == 21 && menu.is_open() == false, "menu: a tap on one of them chooses it");
+    sticky_menu();
+    check(tap(menu.spot({1, 2})) == 0 && menu.is_open(), "menu: one that is off does nothing");
+    sticky_menu();
+    check(tap(menu.spot({2})) == 3 && menu.is_open() == false, "menu: a tap on an item of the first ring chooses that");
+    sticky_menu();
+    check(tap(menu.spot({1, 1})) == 0 && menu.path() == std::vector<int>{1, 1}, "menu: a tap on one with items opens them");
+    check(tap(menu.spot({1, 1, 1})) == 222 && menu.is_open() == false, "menu: and so on, as deep as they go");
+    sticky_menu();
+    tap(menu.spot({1, 1}));
+    check(tap(menu.middle()) == 0 && menu.path() == std::vector<int>{1} && menu.is_open(), "menu: a tap in the middle goes back a ring");
+    tap(menu.middle());
+    check(menu.path().empty() && menu.is_open() && menu.sticky(), "menu: and again, to the first ring");
+    tap(menu.middle());
+    check(menu.is_open() == false, "menu: and once more it is gone");
+    sticky_menu();
+    check(tap(ImVec2(menu.middle().x + 560.0f, menu.middle().y)) == 0 && menu.is_open() == false, "menu: a tap well outside it is gone");
+    sticky_menu();
+    check(menu.update(menu.middle(), false) == 0 && menu.is_open(), "menu: with no finger down nothing happens");
+  }
+
+  // What the menu holds (radial_config.h): what is typed for an item, and the file.
+  {
+    RADIAL_CONFIG config;
+    check(config.ITEMS.size() == 2 && config.ITEMS[0].ACTION == "copy" && config.ITEMS[1].ACTION == "paste", "config: it starts with Copy and Paste");
+
+    MENU_ENTRY go;
+    go.NAME = "CD Source"; go.CD = true; go.CD_PATH = "/home/me/"; go.TEXT = "cd source/";
+    MENU_ENTRY play;
+    play.NAME = "VTPlay"; play.CD = true; play.CD_PATH = "/home/me/"; play.TEXT = "./source/vtplay/play/play";
+    MENU_ENTRY programs;
+    programs.NAME = "Programs"; programs.ENTER = false; programs.SUB = true;
+    MENU_ENTRY weather;
+    weather.NAME = "VTWeather \"quoted\" \\ and é"; weather.CD = true; weather.CD_PATH = "/home/me/";
+    weather.TEXT = "./source/vtweather/build/vtweather"; weather.ENTER = false; weather.SUB = true;
+    MENU_ENTRY color;
+    color.NAME = "color";
+    MENU_ENTRY plain;
+    plain.NAME = "no-color"; plain.TEXT = "--no-color";
+    weather.ITEMS = {color, plain};
+    programs.ITEMS = {weather};
+    config.ITEMS = {go, play, programs};
+
+    using LINES = std::vector<std::string>;
+    check(config.steps({0}) == LINES({"cd /home/me/\r", "cd source/\r"}), "config: a change of directory, then the text, each with its Enter");
+    check(config.steps({1}) == LINES({"cd /home/me/\r", "./source/vtplay/play/play\r"}), "config: running a program");
+    check(config.steps({2}).empty(), "config: a menu that only holds others types nothing");
+    check(config.steps({2, 0, 0}) == LINES({"cd /home/me/\r", "./source/vtweather/build/vtweather\r"}),
+          "config: an item under one without Enter ends the line its parent began");
+    check(config.steps({2, 0, 1}) == LINES({"cd /home/me/\r", "./source/vtweather/build/vtweather --no-color\r"}),
+          "config: or adds to it, with a space between");
+    config.ITEMS[1].CD = false;
+    config.ITEMS[1].ENTER = false;
+    check(config.steps({1}) == LINES({"./source/vtplay/play/play"}), "config: without Enter the line is left for the user to finish");
+    config.ITEMS[1].CD_PATH.clear();
+    config.ITEMS[1].CD = true;
+    config.ITEMS[1].TEXT = "a\nb\x01" "c";
+    config.ITEMS[1].ENTER = true;
+    check(config.steps({1}) == LINES({"abc\r"}), "config: control characters are not typed, an empty path is no change");
+    config.ITEMS[1].TEXT = "./source/vtplay/play/play";
+
+    // JSON, there and back
+    const std::string json = config.to_json();
+    RADIAL_CONFIG other;
+    check(other.from_json(json) && other.to_json() == json, "config: the JSON reads back as it was written");
+    check(other.ITEMS[2].ITEMS[0].NAME == weather.NAME && other.ITEMS[2].ITEMS[0].ITEMS[1].TEXT == "--no-color", "config: quotes, accents and sub items too");
+    RADIAL_CONFIG broken;
+    check(broken.from_json("{\"items\": [") == false && broken.ERROR.empty() == false && broken.ITEMS.size() == 2, "config: broken JSON is refused, and what there is stays");
+    check(broken.from_json("{\"items\": 5}") == false, "config: so is JSON without a list of items");
+    check(broken.from_json("{\"items\": [{\"type\": \"banana\"}, {\"type\": \"internal\", \"action\": \"copy\"}, 7]}") && broken.ITEMS.size() == 1,
+          "config: an item that makes no sense is left out");
+    std::string deep = "{\"items\": [";
+    for (int i = 0; i < 6; i++) deep += "{\"type\": \"command\", \"name\": \"n\", \"sub\": true, \"items\": [";
+    deep += "{\"type\": \"command\", \"name\": \"bottom\"}";
+    for (int i = 0; i < 6; i++) deep += "]}";
+    deep += "]}";
+    int levels = 0;
+    if (broken.from_json(deep)) for (const std::vector<MENU_ENTRY> *list = &broken.ITEMS; list->empty() == false; list = &(*list)[0].ITEMS) levels++;
+    check(levels == RADIAL_CONFIG::MAX_DEPTH, "config: lists inside lists go no deeper than the menu has room for");
+
+    // The file: made with its folder, read back, and a bad one put aside, not written over.
+    char dir_template[] = "/tmp/imterm_menu_XXXXXX";
+    const std::string dir = mkdtemp(dir_template);
+    RADIAL_CONFIG saved;
+    saved.set_file(dir + "/deeper/radial_menu.json");
+    saved.ITEMS = config.ITEMS;
+    check(saved.save() && access((dir + "/deeper/radial_menu.json").c_str(), R_OK) == 0 && access((dir + "/deeper/radial_menu.json.tmp").c_str(), F_OK) != 0,
+          "config: saving makes the folder and the file, and leaves no temporary file");
+    RADIAL_CONFIG loaded;
+    loaded.set_file(dir + "/deeper/radial_menu.json");
+    check(loaded.load() && loaded.to_json() == json, "config: and it is read back");
+    RADIAL_CONFIG nothing;
+    nothing.set_file(dir + "/not_there.json");
+    check(nothing.load() && nothing.ITEMS.size() == 2, "config: no file yet is not a problem");
+    FILE *bad = std::fopen((dir + "/deeper/radial_menu.json").c_str(), "wb");
+    std::fputs("{ this is not json", bad);
+    std::fclose(bad);
+    RADIAL_CONFIG unreadable;
+    unreadable.set_file(dir + "/deeper/radial_menu.json");
+    check(unreadable.load() == false && unreadable.ERROR.find("radial_menu.json") != std::string::npos, "config: a file that cannot be read says so");
+    check(unreadable.save() && access((dir + "/deeper/radial_menu.json.bad").c_str(), R_OK) == 0, "config: and is kept as .bad when something new is saved");
+    std::string cleanup = "rm -rf " + dir;
+    if (system(cleanup.c_str()) != 0) {}
+  }
+
+  // The menu on the console, made of what the user has: a command types, one with items opens them, and "+" makes more.
+  {
+    SCREEN = TERMINAL_SCREEN();
+    io.DisplaySize = ImVec2(900, 520);
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;       // (as rasfled has it: the forms are tabbed through)
+    frames(5);
+    auto cell = [&](int col, int row)
+    {
+      const ImVec2 pad = ImGui::GetStyle().WindowPadding;
+      return ImVec2(pad.x * 2.0f + ((float)col + 0.5f) * term().CELL_REAL_W, pad.y * 2.0f + ((float)row + 0.5f) * term().CELL_REAL_H);
+    };
+    auto move = [&](ImVec2 at) { io.AddMousePosEvent(at.x, at.y); frames(1); };
+    auto button = [&](bool down) { io.AddMouseButtonEvent(0, down); frames(1); };
+    auto has = [&](const char *text) { return screen_text().find(text) != std::string::npos; };
+    auto run = [&](const std::string &command) { type(command); press(ImGuiKey_Enter); frames(30); };
+    const RADIAL_MENU &menu = SCREEN.radial_menu();
+    // Press and hold, then to the item at the end of this path and let go.
+    auto hold_and_choose = [&](std::vector<int> path)
+    {
+      frames(20);
+      move(cell(40, 14));
+      button(true);
+      frames(35);
+      move(menu.spot(path));
+      button(false);
+      frames(5);
+    };
+    auto tap_item = [&](std::vector<int> path)
+    {
+      move(menu.spot(path));
+      button(true);
+      button(false);
+      frames(10);
+    };
+    auto tap_at = [&](ImVec2 at) { move(at); button(true); button(false); frames(10); };
+
+    char dir_template[] = "/tmp/imterm_menu_XXXXXX";
+    const std::string dir = mkdtemp(dir_template);
+    const std::string folder = dir + "/work_here";
+    if (mkdir(folder.c_str(), 0755) != 0) {}
+    SCREEN.set_menu_file(dir + "/radial_menu.json");
+
+    MENU_ENTRY echo;
+    echo.NAME = "Echo"; echo.TEXT = "echo cmd_$((6+1))";
+    MENU_ENTRY where;
+    where.NAME = "Where"; where.CD = true; where.CD_PATH = folder; where.TEXT = "echo in_$(basename $PWD)";
+    MENU_ENTRY group;
+    group.NAME = "Group"; group.ENTER = false; group.TEXT = "echo par_$((1+1))"; group.SUB = true;
+    MENU_ENTRY plain_child;
+    plain_child.NAME = "Plain";
+    MENU_ENTRY more_child;
+    more_child.NAME = "More"; more_child.TEXT = "kid_$((2+2))";
+    group.ITEMS = {plain_child, more_child};
+    MENU_ENTRY flag;
+    flag.TYPE = MENU_ENTRY::TYPE_OF::INTERNAL; flag.ACTION = "flag";
+    MENU_ENTRY missing;
+    missing.TYPE = MENU_ENTRY::TYPE_OF::INTERNAL; missing.ACTION = "nothing_like_it";
+    SCREEN.menu_config().ITEMS = {echo, where, group, flag, missing};
+    bool flagged = false;
+    SCREEN.add_action("flag", "Flag", [&]() { flagged = true; });
+
+    run("clear");
+    hold_and_choose({0});
+    check(has("cmd_7") && menu.is_open() == false, "console menu: a command item types its text and Enter");
+    hold_and_choose({1});
+    check(has("in_work_here"), "console menu: with a change of directory first");
+    hold_and_choose({2});
+    check(menu.sticky() && has("par_2") == false, "console menu: one with items opens them, and types nothing yet");
+    tap_item({2, 0});
+    check(has("par_2") && menu.is_open() == false, "console menu: a tap on its first finishes what it began");
+    hold_and_choose({2});
+    tap_item({2, 1});
+    check(has("par_2 kid_4"), "console menu: a tap on another adds its own text");
+    hold_and_choose({3});
+    check(flagged, "console menu: an internal item the program added does it");
+    flagged = false;
+    hold_and_choose({4});
+    check(flagged == false && menu.is_open() == false, "console menu: one the program does not have does nothing");
+
+    // "+": a new command, typed in the form.
+    hold_and_choose({5});
+    check(menu.sticky(), "console menu: the + is last, and opens its own ring");
+    tap_item({5, 0});
+    check(SCREEN.menu_editor().is_open() && menu.is_open() == false, "console menu: Command brings up the form");
+    frames(3);
+    type("Hello");
+    press(ImGuiKey_Tab);
+    press(ImGuiKey_Tab);
+    type("echo hi_$((3+3))");
+    frames(2);
+    const std::string before = screen_text();
+    tap_at(SCREEN.menu_editor().OK_MIDDLE);
+    check(SCREEN.menu_editor().is_open() == false, "form: OK puts it away");
+    check(SCREEN.menu_config().ITEMS.size() == 6 && SCREEN.menu_config().ITEMS.back().NAME == "Hello" &&
+          SCREEN.menu_config().ITEMS.back().TEXT == "echo hi_$((3+3))" && SCREEN.menu_config().ITEMS.back().ENTER,
+          "form: and the new item is at the end, as typed");
+    check(screen_text() == before, "form: none of what was typed reached the shell");
+    RADIAL_CONFIG reread;
+    reread.set_file(dir + "/radial_menu.json");
+    check(reread.load() && reread.ITEMS.size() == 6 && reread.ITEMS.back().NAME == "Hello", "form: it was saved to the file at once");
+    hold_and_choose({5});
+    check(has("hi_6"), "console menu: and it is in the menu, and works");
+
+    // A command in a menu of its own: "+" there adds to that one.
+    hold_and_choose({2});
+    tap_item({2, 2});                                   // the + of the Group ring
+    tap_item({2, 2, 0});
+    check(SCREEN.menu_editor().is_open(), "console menu: the + of a ring that was opened adds to that one");
+    frames(3);
+    type("Third");
+    tap_at(SCREEN.menu_editor().OK_MIDDLE);
+    check(SCREEN.menu_config().ITEMS[2].ITEMS.size() == 3 && SCREEN.menu_config().ITEMS[2].ITEMS[2].NAME == "Third" && SCREEN.menu_config().ITEMS.size() == 6,
+          "form: and the new one is in it, not in the first ring");
+
+    // Cancel changes nothing; Esc is Cancel.
+    hold_and_choose({6});
+    tap_item({6, 0});
+    frames(3);
+    type("Never");
+    tap_at(SCREEN.menu_editor().CANCEL_MIDDLE);
+    check(SCREEN.menu_editor().is_open() == false && SCREEN.menu_config().ITEMS.size() == 6, "form: Cancel adds nothing");
+    hold_and_choose({6});
+    tap_item({6, 1});
+    frames(3);
+    check(SCREEN.menu_editor().is_open(), "console menu: Internal brings up a form for those");
+    press(ImGuiKey_Escape);
+    frames(3);
+    check(SCREEN.menu_editor().is_open() == false && SCREEN.menu_config().ITEMS.size() == 6, "form: Esc is Cancel");
+
+    // The list, and out of it again.
+    hold_and_choose({6});
+    tap_item({6, 2});
+    frames(3);
+    check(SCREEN.menu_editor().is_open(), "console menu: Edit brings up the list");
+    tap_at(SCREEN.menu_editor().DONE_MIDDLE);
+    check(SCREEN.menu_editor().is_open() == false, "list: Done puts it away");
+
+    // A tap away from the menu while it waits puts it away; swipes are not swipes meanwhile.
+    hold_and_choose({2});
+    const size_t consoles = SD.TERMINAL_THREADS.size();
+    move(cell(5, 5));
+    io.AddMouseButtonEvent(0, true); frames(1, 10);
+    io.AddMousePosEvent(cell(5, 5).x, cell(5, 5).y + 200.0f); frames(1, 10);
+    io.AddMouseButtonEvent(0, false); frames(5);
+    check(SD.TERMINAL_THREADS.size() == consoles && SCREEN.question_box().is_open() == false, "console menu: a flick while it waits is not a swipe");
+    tap_at(cell(5, 5));
+    check(menu.is_open() == false, "console menu: a tap away from it puts it away");
+
+    std::string cleanup = "rm -rf " + dir;
+    if (system(cleanup.c_str()) != 0) {}
+    io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
   }
 
   // The mouse goes to a program that asks for it.  cat -v shows what it is sent.

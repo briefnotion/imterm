@@ -282,6 +282,20 @@ int main()
   }
 
   TERMINAL_SCREEN terminal_screen;
+
+  // The radial menu's items are kept in $XDG_CONFIG_HOME/imterm/radial_menu.json (or ~/.config/imterm/radial_menu.json).
+  {
+    const char *config = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    if (config != nullptr && *config != '\0')
+    {
+      terminal_screen.set_menu_file(std::string(config) + "/imterm/radial_menu.json");
+    }
+    else if (home != nullptr && *home != '\0')
+    {
+      terminal_screen.set_menu_file(std::string(home) + "/.config/imterm/radial_menu.json");
+    }
+  }
   bool window_fitted = false;
   const ImVec4 clear_color = ImVec4(0.0f, 0.0f, 0.0f, 1.0f);
 

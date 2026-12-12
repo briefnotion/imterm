@@ -48,6 +48,8 @@ target_sources(imterm PRIVATE
   ../engine/src/width.cpp
   widgets_terminal.cpp
   radial_menu.cpp
+  radial_config.cpp
+  radial_editor.cpp
   main.cpp
 )
 

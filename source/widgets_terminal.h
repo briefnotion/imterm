@@ -33,6 +33,8 @@
 #include "gesture.h"
 #include "ok_cancel.h"
 #include "radial_menu.h"
+#include "radial_config.h"
+#include "radial_editor.h"
 
 // IMGui Includes
 #include "imgui.h"
@@ -98,13 +100,40 @@ class TERMINAL_SCREEN
   // imterm's own gestures.  A swipe left brings in the next console, right the one before; down makes a new one, up closes the one
   //  on the screen (not the only one).
   // A long press puts up the radial menu (radial_menu.h), round the finger; moving onto an item and letting go does it.
-  enum { MENU_COPY = 1, MENU_PASTE = 2 };
-  RADIAL_MENU MENU;
-  TERMINAL*   MENU_FOR = nullptr;                   // The console it was opened on.  (Only compared.)
+  //  What is in it is the user's (radial_config.h), kept in a file, and changed by the forms in radial_editor.h.
+  RADIAL_MENU   MENU;
+  RADIAL_CONFIG MENU_CONFIG;
+  RADIAL_EDITOR MENU_EDITOR;
+  bool          MENU_LOADED = false;                // (the file is read at the first long press)
+  TERMINAL*     MENU_FOR = nullptr;                 // The console it was opened on.  (Only compared.)
+
+  struct MENU_ACTION                                // What the program added for the "internal" items (add_action)
+  {
+    std::string KEY;
+    std::string LABEL;
+    std::function<void()> RUN;
+  };
+  std::vector<MENU_ACTION> MENU_ACTIONS;
+
+  // What each ID the menu gives back stands for.  (Rebuilt with the menu at every long press; ID 0 is nothing.)
+  struct MENU_TARGET
+  {
+    enum class DO { RUN, ADD_COMMAND, ADD_INTERNAL, EDIT };
+    DO WHAT = DO::RUN;
+    std::vector<int> PATH;                          // RUN: the entry.  ADD: the entry whose list it goes in.
+  };
+  std::vector<MENU_TARGET> MENU_TARGETS;
+  int menu_target(MENU_TARGET::DO What, const std::vector<int> &Path);
+  std::vector<RADIAL_ITEM> menu_list(TERMINAL &Term, const std::vector<MENU_ENTRY> &Items, const std::vector<int> &Parent);
+  std::vector<RADIAL_ACTION_INFO> action_infos() const;
+  bool action_enabled(const std::string &Key, TERMINAL &Term) const;
+  void run_action(const std::string &Key, TERMINAL &Term);
+  void run_menu_item(system_data &sdSysData, TERMINAL &Term, const MENU_TARGET &Target);
+  RADIAL_STYLE menu_style(system_data &sdSysData) const;
 
   void long_press(system_data &sdSysData, TERMINAL &Term, ImVec2 At);
   // The menu while it is up: what is under the pointer, doing what was chosen, and drawing it.
-  void menu_terminal(system_data &sdSysData, TERMINAL *Term, bool Held);
+  void menu_terminal(system_data &sdSysData, TERMINAL *Term, bool Held, bool Active);
   void swipe(system_data &sdSysData, POINTER_GESTURE::DIRECTION Way);
 
 
@@ -181,6 +210,13 @@ class TERMINAL_SCREEN
 
   // Take out the consoles whose shell has ended.  Once a frame, from the main loop.
   void close_exited(system_data &sdSysData);
+
+  // Where the radial menu's items are kept (radial_config.h), as a JSON file.  Before the first long press.  Empty: not kept.
+  void set_menu_file(const std::string &Path);
+  // Something the "internal" items of the menu can do besides Copy and Paste.  Key is what the file holds, Label what is shown.
+  void add_action(const std::string &Key, const std::string &Label, std::function<void()> Run);
+  RADIAL_CONFIG& menu_config() { return MENU_CONFIG; }
+  RADIAL_EDITOR& menu_editor() { return MENU_EDITOR; }
 
   const OK_CANCEL_BOX& question_box() const { return ASK; }
   const RADIAL_MENU& radial_menu() const { return MENU; }

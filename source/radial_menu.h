@@ -11,6 +11,12 @@
 //  and so on as deep as the list goes.  Only an item without items of its own can be chosen.
 //
 //  Let go in the middle, on a disabled item, or without having moved: nothing is chosen, and the menu is gone.
+//
+//  The more items in a ring, the wider it goes round, so each stays about a finger wide.
+//
+//  Let go on an item that has items of its own and the menu stays up, for taps: the finger is up already, so a tap on an item
+//  chooses it (or opens its ring), a tap in the middle goes back a ring (the last one closes the menu), and a tap outside the
+//  rings closes it.  sticky() says the menu is in this state.
 
 #ifndef RADIAL_MENU_H
 #define RADIAL_MENU_H
@@ -51,7 +57,8 @@ class RADIAL_MENU
   // Press: where the button is held.  The menu is put round it, moved in from the edges of the area if it would not fit.
   void open(std::vector<RADIAL_ITEM> Items, ImVec2 Press, ImVec2 Area_Min, ImVec2 Area_Max);
   bool is_open() const { return OPEN; }
-  void close() { OPEN = false; }
+  void close() { OPEN = false; STICKY = false; }
+  bool sticky() const { return OPEN && STICKY; }
 
   // Every frame while it is open.  The ID chosen, in the frame the button is let go; otherwise 0.
   int update(ImVec2 Pointer, bool Held);
@@ -73,6 +80,8 @@ class RADIAL_MENU
     const std::vector<RADIAL_ITEM> *ITEMS = nullptr;
     float START = 0.0f;
     float SPAN = 0.0f;
+    float INNER = 0.0f;                 // Where the ring lies, as radii.
+    float OUTER = 0.0f;
   };
 
   std::vector<RADIAL_ITEM> ITEMS;
@@ -81,12 +90,18 @@ class RADIAL_MENU
   ImVec2 MIDDLE = ImVec2(0.0f, 0.0f);
   bool OPEN = false;
   bool MOVED = false;
+  bool STICKY = false;                  // Up for taps (see above).
+  bool WAS_HELD = false;                // (sticky) a finger is down.
+  std::vector<int> HOVER;               // (sticky) what is under a finger that is down.
 
   // The ring Level (0: the inner one) as the items of Path lead to it.  ITEMS is nullptr if there is none.
   ARC arc(const std::vector<int> &Path, int Level) const;
   // Which item of the arc lies at this angle, -1 if none.
   static int item_at(const ARC &Arc, float Angle);
   std::vector<int> under(ImVec2 Pointer) const;
+  // How far out the rings can reach, whatever is opened.  (Path: scratch.)
+  float far(std::vector<int> &Path) const;
+  int tap(ImVec2 Pointer, bool Held);
 };
 
 #endif

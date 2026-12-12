@@ -47,7 +47,8 @@ There are no buttons on the screen.  A finger arrives as the left mouse button, 
 | Go to the one before | swipe right | `Alt+Left` |
 | New console | swipe down, then **OK** | |
 | Close the one on the screen | swipe up, then **OK** | `exit` (not asked about) |
-| Menu: Copy, Paste | hold still half a second, move onto one, let go | |
+| The radial menu | hold still half a second, move onto an item, let go; an item with a **>** opens its own ring, for taps | |
+| Add or change a menu item | the **+** in a ring: **Command**, **Internal** or **Edit** | |
 | Select | drag; double tap a word; triple tap a line | |
 | Copy again | **Copy** in the menu | `Ctrl+Shift+C`, `Ctrl+Insert` |
 | Paste | **Paste** in the menu; middle button | `Ctrl+Shift+V`, `Shift+Insert` |
@@ -62,6 +63,49 @@ exits, the window closes.  Nine at most.  Because imterm takes `Alt+Left` and `A
 
 **Making and closing** by hand is asked about first, **OK** or **Cancel** (`Enter` or `Esc`).  Closing ends whatever is running in the
 console.
+
+**The radial menu** is yours to arrange.  Hold still half a second and a ring comes up round the finger; move onto an item and let go,
+and it is done.  The more items in a ring, the bigger it is.  An item that has items of its own opens them on a ring further out when
+you let go on it, and from then on the menu waits for taps (the finger is up already): tap an item, tap the middle to go back a ring
+(from the first ring, to put the menu away), or tap away from it.  The last item in every ring is a **+**: **Command** and **Internal**
+make an item in that ring, **Edit** lists everything with Edit, Up, Down and Delete (Delete asks once more) and a **+ Command** and
+**+ Internal** at the end of each list.  The forms take the keyboard, and the screen behind them is darkened.  At most 16 items in a
+ring, and three rings deep.
+
+There are two kinds of item.  An **internal** one does something the program has: Copy and Paste here (the menu starts as those two),
+and in rasfled also Corpo and Theme; its name is the action's.  A **command** types at the console's prompt, and has
+
+- a **name**, which is what the ring shows;
+- **Change directory first** and a path: `cd <path>` and Enter are typed before anything else;
+- **Type this**: the text;
+- **Press Enter after**: whether the text is ended with Enter;
+- **Has sub items**: choosing it only opens its own ring.
+
+Examples (the path is what you type; leave the box unchecked to stay where the console is):
+
+| Name | Change directory first | Type this | Enter | Sub items | Types |
+|---|---|---|---|---|---|
+| CD Source | `/home/me/` | `cd source/` | yes | no | `cd /home/me/` ↵ `cd source/` ↵ |
+| VTPlay | `/home/me/` | `./source/vtplay/play/play` | yes | no | `cd /home/me/` ↵ `./source/vtplay/play/play` ↵ |
+| Programs | | | no | yes | nothing: it only holds others |
+| VTWeather | `/home/me/` | `./source/vtweather/build/vtweather` | no | yes | nothing yet; see below |
+
+and for VTWeather two items inside it: **color** (nothing typed, Enter) and **no-color** (`--no-color`, Enter).  Choosing **color** types
+`cd /home/me/` ↵ `./source/vtweather/build/vtweather` ↵, and **no-color** the same with ` --no-color` before the Enter.  So an item
+inside another carries on what the one it came from began: its change of directory, its text, a space between, and Enter where the
+text is ended.  (A change of directory is not typed again part way along a line.)  An item is typed at whatever has the console: at a
+prompt that is what you want, inside htop or vim it is typed into them.
+
+The items are kept in `radial_menu.json` in `$XDG_CONFIG_HOME/imterm/` (or `~/.config/imterm/`), written at once after each change,
+to a temporary file and then renamed, so a power cut cannot leave half a file.  A file that cannot be read is left alone (and
+kept as `radial_menu.json.bad` when the next change is saved); the menu then starts as Copy and Paste.  It can be edited by hand:
+
+    {"version": 1, "items": [
+      {"type": "internal", "action": "copy"},
+      {"type": "command", "name": "VTWeather", "cd": true, "cd_path": "/home/me/", "text": "./source/vtweather/build/vtweather",
+       "enter": false, "sub": true, "items": [
+         {"type": "command", "name": "color", "cd": false, "cd_path": "", "text": "", "enter": true, "sub": false},
+         {"type": "command", "name": "no-color", "cd": false, "cd_path": "", "text": "--no-color", "enter": true, "sub": false}]}]}
 
 **Swipe or drag:** a quick flick (over within a quarter second, 80 pixels or more) is a swipe; anything slower is a drag.  Start moving
 within half a second, or the press is a long one and brings up the menu.  These figures are at the top of `source/gesture.h`.
@@ -82,7 +126,9 @@ within half a second, or the press is a long one and brings up the menu.  These 
 | `source/terminal.cpp`, `.h` | new | `TERMINAL`: the shell on a pty, the reader thread, the lock, the size.  Same public face as rasfled's (`create`, `send_command`, `get_mutex`, `get_line_text`, `SHELL_EXITED`, `PLOT`...) |
 | `source/regis_plot.h`, `regis_draw.h` | rasfled2, unchanged | ReGIS vector shapes, kept in step with the text through the emulator's listener |
 | `source/ok_cancel.h` | new, goes with the widget | `OK_CANCEL_BOX`: a question with OK and Cancel, for any routine that wants a yes |
-| `source/radial_menu.cpp`, `.h` | new, goes with the widget | `RADIAL_MENU`: items in a ring round a press, with items of their own on rings further out.  Knows nothing of the terminal |
+| `source/radial_menu.cpp`, `.h` | new, goes with the widget | `RADIAL_MENU`: items in a ring round a press, with items of their own on rings further out, for a drag or for taps.  Knows nothing of the terminal |
+| `source/radial_config.cpp`, `.h` | new, goes with the widget | `RADIAL_CONFIG`: the menu's items as the user made them, the JSON file, and what an item types.  No ImGui |
+| `source/radial_editor.cpp`, `.h` | new, goes with the widget | `RADIAL_EDITOR`: the forms for a new command or internal item, and the list to edit them |
 | `source/gesture.h` | new, goes with the widget | `POINTER_GESTURE`: tap, long press, swipe or drag |
 | `source/animate.h` | new, goes with the widget | `ANIMATE_VALUE`: a number that moves to a new value over a set time, "whoosh and stop" or straight, timed by the clock.  Anything can use it |
 | `source/widgets_terminal.cpp`, `.h` | shared with rasfled2 | the ImGui widget: one entry (`display`), the consoles, gestures, layered drawing.  Written to be copied into rasfled2 as it is |
@@ -192,8 +238,9 @@ Width is cropped, not reflowed (the engine's rule): a line cut by a narrower win
 
 ## Not done yet
 
-- The gesture timings and distances have not been tuned on a touch screen.
-- The menu has only Copy and Paste, and there is no switch for corpo mode on the screen.
+- imterm has no Corpo or Theme item for the menu (rasfled adds its own with `add_action`), and the forms need a keyboard: no on-screen one.
+- The gesture timings were tried by touch in rasfled, in the car, and worked; a longer paste into a slow program still waits on the main
+  thread (`TERMINAL::write_all`).
 - No middle-click "primary selection": there is one clipboard.
 - No reflow on width changes.
 - Sixel pictures are off (so vtmux, which draws pictures as Sixel, shows none inside imterm: see vtmux/TODO.md).
