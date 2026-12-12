@@ -9,6 +9,7 @@ touch screen and usable with a mouse and keyboard.
   UTF-8, wide characters, 256-color and 24-bit color, the alternate screen, scrollback (mouse wheel, `Shift+PageUp`...), a resizable window.
 - **ReGIS vector graphics** (as the VT340 had): programs such as [vtweather](https://github.com/briefnotion/vtweather) and
   [vtshow](https://github.com/briefnotion/vtshow) draw maps and scenes with lines, in the window, over the text.
+- **An ImGui layer:** an ImGui app run in a console is drawn inside it (and in a window of its own anywhere else); see "The ImGui layer".
 - **Color:** the cells' own colors, bold, italic, underline and the rest.  **Corpo mode** shows only white, a theme color and black.
 - **Several consoles**, made, closed and flipped through by swiping.  `Alt+Left` and `Alt+Right` slide from one to the next, as in vtmux.
 - It started as the console of **rasfled2**, taken out on its own, and went back into rasfled as its console.
@@ -131,6 +132,9 @@ within half a second, or the press is a long one and brings up the menu.  These 
 | `source/radial_editor.cpp`, `.h` | new, goes with the widget | `RADIAL_EDITOR`: the forms for a new command or internal item, and the list to edit them |
 | `source/gesture.h` | new, goes with the widget | `POINTER_GESTURE`: tap, long press, swipe or drag |
 | `source/animate.h` | new, goes with the widget | `ANIMATE_VALUE`: a number that moves to a new value over a set time, "whoosh and stop" or straight, timed by the clock.  Anything can use it |
+| `source/imgui_layer.cpp`, `.h` | new, goes with the widget | `IMGUI_LAYER`: what an ImGui app sends (see "The ImGui layer"): decoded and checked off the main thread, handed over as a finished frame |
+| `imterm_remote/` | new, **MIT** (own `LICENSE`) | what an ImGui app links to draw in imterm: `imgui_impl_imterm.*` (the backend) and `imterm_wire.h` (the format, base64, LZ4; shared with the host) |
+| `tools/` | new | `imgui_demo.cpp` (a small demo app: runs in imterm or in a window of its own), `imterm_layer_send.cpp` (sends a canned frame), `build_demo.sh` |
 | `source/widgets_terminal.cpp`, `.h` | shared with rasfled2 | the ImGui widget: one entry (`display`), the consoles, gestures, layered drawing.  Written to be copied into rasfled2 as it is |
 | `source/cell_colors.h`, `corpo_colors.h` | new, goes with the widget | what color each cell is drawn in, and the corpo mode scale |
 | `source/screen4.cpp`, `.h` | rasfled2 | the colors of windows, panels and buttons.  imterm only: rasfled has its own |
@@ -165,7 +169,8 @@ to build against another copy: `cmake -S source -B build -DIMGUI_DIR=/path/to/im
 
     build/m test                  # build, then the next line
     tests/run.sh                  # imterm: terminal + widget + bash (set VTWEATHER_DIR to a built vtweather to add its map)
-    engine/tests/run_tests.sh     # vtmux's engine tests, with the sanitizers (a few minutes)
+    engine/tests/run_tests.sh     # vtmux's engine tests, with the sanitizers (a few minutes); imterm adds a few for DCS i and APC
+    # tests/run.sh also checks the wire format (base64, LZ4) under the sanitizers, and runs a small ImGui app (tests/layer_probe.cpp) in a console
 
 ## Display
 
@@ -221,6 +226,60 @@ their pictures out in cells of that size from then on.  So imterm keeps a **plan
   sizes, the plane changes with them, and its old drawing is cleared so it can draw the new one.
 - Until a program asks, the plane is the grid, so a drawing from a program that never asks fills the text area, as in rasfled.
 
+## The ImGui layer
+
+An ImGui app run from the shell in an imterm console is drawn **inside the console**: it sends what ImGui drew (triangles, clip rectangles,
+texture ids), imterm checks it and draws it in the console's area, and sends back the mouse, the keys and the size of the window.  The app is
+a process of its own: if it crashes, the console is still there.  Everything ImGui draws crosses (text, images, plots, colours, clipping);
+custom draw callbacks, extra operating-system windows (viewports) and video do not, and cursor shape, clipboard and IME are not carried yet.
+
+**Making an app that can.**  Link `imterm_remote/imgui_impl_imterm.cpp` (MIT; works with ImGui before and after 1.92) and use it as a backend:
+
+    if (ImGui_ImplImterm_Detect())            // inside imterm? (the environment says so; over ssh the terminal is asked, 300 ms)
+        ImGui_ImplImterm_Init();              // yes: draw in the console
+    else
+        { /* GLFW + OpenGL as always: a window of its own, as in gnome-terminal */ }
+    ...
+    ImGui_ImplImterm_NewFrame();  ImGui::NewFrame();  ...  ImGui::Render();  ImGui_ImplImterm_RenderDrawData(ImGui::GetDrawData());
+    ImGui_ImplImterm_WaitEvent(500);          // sleeps until the console says something (or this long); skip it for an app that animates
+    ImGui_ImplImterm_QuitRequested();         // Ctrl+C, hangup or terminate
+
+`ImGui_ImplImterm_CreateTexture/UpdateTexture/DestroyTexture` make pictures of your own for `ImGui::Image`; `ClaimVerticalDrags` says the app
+uses up and down drags itself (a swipe up or down is otherwise the console's: it asks before closing).  The demo, `tools/imgui_demo.cpp`, does
+all of it, in the console and in a window with the same code: `tools/build_demo.sh <output folder>` builds it (and `imterm_layer_send`), then run
+it from imterm's shell; `env -u IMTERM_IMGUI imgui_demo` or `imgui_demo --window` opens its own window.
+
+**On the wire** (all in `imterm_remote/imterm_wire.h`): the app writes `ESC P <type> i <base64> ESC \` (a DCS string, final `i`, up to 8 MiB):
+bye, hello (version, pid, flags), frame, texture, texture free, heartbeat, and a packed string (LZ4 inside; frames and pictures are mostly the
+same bytes over again, so over a slow link this matters).  The frame is a format of our own (vertices of 20 bytes, indices, commands), not
+ImGui's structs, so ImGui on the two sides need not be the same version.  Only frames that changed are sent, with a heartbeat every second.
+The console sends `ESC _ I <kind>;... ESC \`: pointer move, button down and up, wheel, pointer left, cancel, window size (pixels and a
+character's size), and a request to send everything again.  Keys go as the ordinary VT key sequences, which the library reads from stdin.
+
+**What the console does with it.**  The string is only copied by the thread that reads the pty (latest frame wins); another step decodes and
+checks it outside the lock and hands the drawing thread a finished frame, so the main loop never waits for an app.  Every frame is checked
+before it is drawn: the magic number, the exact size, counts under hard limits (500 thousand vertices, 1.5 million indices, 20 thousand commands,
+65535 vertices to a command, 32 textures of at most 4096 per side, 256 MiB of textures, 64 MiB waiting), floats finite, clip rectangles the right
+way round, whole triangles, every index inside its vertices, every texture alive.  A wrong frame is dropped and counted; ten in a row end the
+layer.  Packed strings are unpacked to the size they say, no bigger than 32 MiB, and refused if they lie.
+
+**When the layer ends** (the text comes back): the app says bye (Ctrl+C in it does); for an app running here, its process is gone; no frame or
+heartbeat for 5 s; ten wrong frames in a row; the console closes; or the user picks **Leave app** in the radial menu (always there while an app
+shows, so a stuck app cannot trap the console).  After Leave app what the app sends is ignored until it says hello again.
+
+**Touch and mouse.**  With an app showing, a press goes to the app at once.  The gesture still runs: a long press opens the menu and a left or
+right swipe is the console's (and an up or down swipe, unless the app claimed those), and the app is sent a cancel so that it does not count
+that press as a click.  While the menu is open the pointer is the menu's.
+
+**Asking, for ssh.**  The environment variable `IMTERM_IMGUI` does not cross ssh, so with none the library writes `ESC _ I ? ESC \` and waits at
+most 300 ms for `ESC _ I ! version;width;height;cell width;cell height ESC \`.  Another terminal ignores the question and the app opens its own
+window.  Tests send an app through a relay that cuts the bytes into small pieces and delays them, both ways (`tests/relay.py`), which stands in
+for ssh; **a real ssh, a real network, a touchscreen and the Pi were not tried**.  Things between the app and imterm (tmux, vtmux) must pass
+DCS and APC strings through; they are not asked to here.
+
+Colours are baked into what the app draws, so Corpo mode does not recolour an app.  This costs the engine nothing: DCS `i` and the APC question are
+the only parser changes (marked `imterm:`), and they are not passed on at all until a console turns the layer on.
+
 ## Scrollback and resizing
 
 The grid follows the window: as many whole cells as fit.  The shell is told the new size (SIGWINCH), and so are programs that ask (CSI 14/16/18 t).
@@ -243,6 +302,7 @@ Width is cropped, not reflowed (the engine's rule): a line cut by a narrower win
   thread (`TERMINAL::write_all`).
 - No middle-click "primary selection": there is one clipboard.
 - No reflow on width changes.
+- The ImGui layer has not been tried over a real ssh or network, on a touchscreen, or inside rasfled on the Pi (see "The ImGui layer").
 - Sixel pictures are off (so vtmux, which draws pictures as Sixel, shows none inside imterm: see vtmux/TODO.md).
 
 ## Future ideas
@@ -257,22 +317,13 @@ Only ideas, nothing here is started. They are tied to the cyberdeck console, if 
   Watch for `sudo nano` showing up as `sudo`, and a script that starts a program showing up as the script.
 - **Paths to other consoles and straight to the deck** (gen 3).
 - **Direct in and out to the Pi's pin control, through a module in the deck** (gen 4).
-- **An ImGui layer, like Sixel and ReGIS but for ImGui apps.** An app built with a small "remote" backend sends its draw list (triangles, clip
-  rectangles, texture ids, in a format of our own so ImGui versions on the two sides need not match) down the pty as one escape sequence, and only
-  when the frame changed. imterm draws it inside the console, clipped to the console's area, and sends back the mouse, keys and window size as
-  escape sequences. The app runs as its own process, so a crash cannot take the host down. At startup the app learns whether it is inside imterm
-  (an environment variable imterm sets, or a query it answers); if not, as in gnome-terminal, it opens its own window as a desktop app. Swipes keep
-  working: imterm sees the touch first, the app gets a press, and if the gesture turns out to be a swipe it gets a cancel. Vertical drags could be
-  claimed by the app. Hard parts: check every draw list before drawing it (indices, sizes, counts) so a buggy app cannot crash the host; send
-  textures once; raise the engine's limit on escape string size; anything between (tmux, vtmux) must pass the sequence through; colours are baked
-  in, so Corpo mode would need the app to ask the host for the theme. Decode on the console's reader thread and hand the host a finished frame,
-  so the main loop never waits. Start small: one full-screen app, text and rectangles, mouse only.
-- **The same layer over ssh, from a Windows imterm.** Because the layer travels in the pty stream, an ImGui app run on a Linux machine through ssh
-  would be drawn by imterm on the Windows PC, with the app's work done on Linux and only the drawing on Windows (a draw list is much lighter than
-  pixels). The environment variable does not cross ssh, so the query is needed. Windows needs a way to talk to the remote: either ConPTY running
-  ssh.exe (it may mangle or drop unknown escape sequences) or an ssh library such as libssh2, giving a raw channel, which is safer. imterm today
-  uses forkpty, so the transport would become a choice: local pty, ConPTY, or ssh channel. Compress the draw lists (LZ4 or zstd, only changed
-  frames, textures cached by hash); a remote host is less trusted than a local one, so the limits on what a draw list may ask for matter more.
+- **The ImGui layer, further.** Done locally (see "The ImGui layer"); left: cursor shape, clipboard and IME messages; Corpo recolouring (the app
+  would ask the host for the theme); a way through tmux and vtmux; moving the layer into rasfled2 (the shared files are written for it, but
+  nothing there is changed yet, and the Pi cannot be tried from here).
+- **The same layer over ssh, from a Windows imterm.** The pieces that travel are there: the layer is in the pty stream, the app can ask whether
+  it is in imterm, and frames are packed.  Windows needs a way to talk to the remote: either ConPTY running ssh.exe (it may mangle or drop unknown
+  escape sequences) or an ssh library such as libssh2, giving a raw channel, which is safer.  imterm today uses forkpty, so the transport would
+  become a choice: local pty, ConPTY, or ssh channel.  Textures cached by hash (a picture is sent again after a resend today).
 
 ## License
 
@@ -281,4 +332,5 @@ Parts and their licenses:
 
 - `source/` (the widget, `regis_*.h`, `screen4_helper.*`): from rasfled2, MIT, Copyright (c) 2023 Brief; the changes here are GPL-3 with the rest.
 - `engine/src`, `engine/tests`: from vtmux, GPL-3 (`engine/LICENSE-vtmux`).  `engine/vtscreen/vtscreen.h`: vtscreen, MIT.
+- `imterm_remote/`: MIT, Copyright (c) 2026 Brief (its own `LICENSE`), so that an app of any license can link it.  The host side of the layer (`source/imgui_layer.*`) is GPL-3 with the rest.
 - `third_party/imgui`: Dear ImGui, MIT, Copyright (c) 2014-2026 Omar Cornut (its own `LICENSE.txt`).

@@ -78,6 +78,10 @@ class EmulatorListener {
 public:
     virtual ~EmulatorListener() = default;
     virtual void regis(int mode, std::string_view data) { (void)mode; (void)data; }     // ESC P mode p data ST (mode: its first number)
+    // ESC P type i data ST: a string of the ImGui layer (type: its first number).  The data is only valid during the call: copy it, do no work here.
+    virtual void layer(int type, std::string_view data) { (void)type; (void)data; }
+    // ESC _ I ? ESC \ : an app asks whether it is in imterm.  Answer it (the reply goes to the program).
+    virtual void layer_query() {}
     virtual void cells_wiped(int row, int from, int to) { (void)row; (void)from; (void)to; }   // from <= col < to: written over, erased or moved
     virtual void screen_cleared() {}                                                      // the whole screen was erased
     virtual void screen_reset() {}                                                        // RIS
@@ -156,6 +160,8 @@ public:
     // imterm: ReGIS goes to the listener (nothing is decoded here), and the answer to "what are you" names ReGIS.  Sixel stays off.
     void set_listener(EmulatorListener* listener) { listener_ = listener; }
     void set_regis(bool on) { regis_to_listener_ = on; }
+    // imterm: the strings of the ImGui layer (ESC P type i data ST) go to the listener, which decodes them (nothing is decoded here).
+    void set_layer(bool on) { layer_to_listener_ = on; }
     int cell_pixel_width() const { return cell_w_; }
     int cell_pixel_height() const { return cell_h_; }
     bool sixel() const { return sixel_; }
@@ -199,6 +205,7 @@ private:
     void csi(const Params& params, char marker, std::string_view intermediates, char final) override;
     void esc(std::string_view intermediates, char final) override;
     void osc(std::string_view text) override;
+    void apc(std::string_view text) override;                                  // imterm: the ImGui layer's question
     void dcs(const Params& params, char marker, std::string_view intermediates, char final, std::string_view data) override;
 
     // ---- pictures: what is done to the cells is done to their pieces of pictures too
@@ -263,6 +270,7 @@ private:
     int cell_w_ = 0, cell_h_ = 0;              // the real terminal's cell in pixels (see set_graphics)
     bool sixel_ = false;
     bool regis_to_listener_ = false;          // imterm: ReGIS goes to listener_
+    bool layer_to_listener_ = false;          // imterm: so do the strings of the ImGui layer
     EmulatorListener* listener_ = nullptr;     // imterm
     std::vector<uint8_t> dirty_;
     bool any_dirty_ = true;

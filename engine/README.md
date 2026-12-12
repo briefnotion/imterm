@@ -6,6 +6,8 @@ vtmux is GPL-3.0 (`LICENSE-vtmux`).
 
 The layout mirrors vtmux (`src/`, `tests/`, `vtscreen/`) so that its tests run unchanged and files can be compared with `diff`.
 
-Changes made here are marked `imterm:` in the source.  Everything else is vtmux's.
+Changes made here are marked `imterm:` in the source.  Everything else is vtmux's.  They are: a listener for ReGIS, a mark where a line ran on,
+and for the ImGui layer a DCS string with final `i` (up to 8 MiB) and a short APC string (`ESC _ I ? ESC \\`), both passed to the listener only
+after `Emulator::set_layer(true)`.  The tests for them are in `tests/parser_tests.cpp` and `tests/imterm_tests.cpp`.
 
     engine/tests/run_tests.sh              # the vendored tests, with the sanitizers

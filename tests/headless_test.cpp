@@ -17,6 +17,7 @@
 #include "../source/system.h"
 #include "../source/screen4.h"
 #include "../source/widgets_terminal.h"
+#include "imterm_wire.h"
 
 static int FAILS = 0, CHECKS = 0;
 static void check(bool ok, const char *what) { CHECKS++; if (!ok) FAILS++; printf("  [%s] %s\n", ok ? "pass" : "FAIL", what); }
@@ -105,7 +106,9 @@ int main()
   ImGuiIO &io = ImGui::GetIO();
   io.IniFilename = nullptr;
   io.DisplaySize = ImVec2(900, 520);
+#if IMGUI_VERSION_NUM >= 19200
   io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;   // no renderer: the atlas is never uploaded
+#endif
   io.Fonts->AddFontFromFileTTF("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", 18.0f);
   SD.PANEL_CONTROL.FONT_CONSOLE = io.Fonts->AddFontFromFileTTF("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 18.0f);
   SD.PANEL_CONTROL.FONT_CONSOLE_BOLD = io.Fonts->AddFontFromFileTTF("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", 18.0f);
@@ -114,6 +117,14 @@ int main()
   SD.PANEL_CONTROL.COLOR_SELECT.void_color_set(SD.PROGRAM_TIME.current_frame_time(), RAS_RED);
   SD.PANEL_CONTROL.FONT_CONSOLE_ITALIC = io.Fonts->AddFontFromFileTTF("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Oblique.ttf", 18.0f);
   check(SD.PANEL_CONTROL.FONT_CONSOLE != nullptr, "console font loaded");
+#if IMGUI_VERSION_NUM < 19200
+  {
+    unsigned char *atlas_pixels = nullptr;                       // (before 1.92 a renderer builds the atlas; here nobody does)
+    int atlas_w = 0;
+    int atlas_h = 0;
+    io.Fonts->GetTexDataAsRGBA32(&atlas_pixels, &atlas_w, &atlas_h);
+  }
+#endif
 
   // The animation (animate.h): its places are worked out from the clock, so no frame rate is needed to try it.
   {
@@ -1416,6 +1427,455 @@ int main()
   press(ImGuiKey_Enter);
   frames(30);
   check(SD.TERMINAL_THREADS.size() == 1, "with none left, a swipe down and OK makes one");
+
+
+  // ---- The ImGui layer: an app in the console sends its draw list; the console draws it, and keeps its own counsel about anything wrong.
+  {
+    static int made = 0, put = 0, freed = 0;
+    static uint64_t next_handle = 100;
+    LAYER_TEXTURES fake;
+    fake.CREATE = [](int, int) -> uint64_t { made++; return next_handle++; };
+    fake.UPDATE = [](uint64_t, int, int, int, int, const uint8_t *) { put++; };
+    fake.DESTROY = [](uint64_t) { freed++; };
+    SCREEN.set_layer_textures(fake);
+
+    const char *tmp = getenv("TMPDIR");
+    const std::string file = std::string(tmp != nullptr && *tmp != '\0' ? tmp : "/tmp") + "/imterm_test/layer.bin";
+    auto send = [&](const std::string &bytes)
+    {
+      FILE *out = fopen(file.c_str(), "wb");
+      fwrite(bytes.data(), 1, bytes.size(), out);
+      fclose(out);
+      io.AddKeyEvent(ImGuiMod_Ctrl, true);  press(ImGuiKey_U);  io.AddKeyEvent(ImGuiMod_Ctrl, false);
+      type("cat " + file);
+      press(ImGuiKey_Enter);
+      frames(12);
+    };
+    IMGUI_LAYER &layer = term().imgui_layer();
+
+    const uint32_t red = IM_COL32(201, 17, 33, 255);
+    const uint32_t backdrop = IM_COL32(3, 5, 7, 255);
+    const uint8_t white[16] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
+    auto good_frame = [&](uint32_t number)
+    {
+      imterm_wire::FRAME f;
+      f.NUMBER = number; f.WIDTH = 400; f.HEIGHT = 300; f.CLEAR = backdrop;
+      f.VERTICES = {{10, 10, 0.5f, 0.5f, red}, {110, 10, 0.5f, 0.5f, red}, {110, 60, 0.5f, 0.5f, red}, {10, 60, 0.5f, 0.5f, red}};
+      f.INDICES = {0, 1, 2, 0, 2, 3};
+      imterm_wire::COMMAND c;
+      c.CLIP[0] = 0; c.CLIP[1] = 0; c.CLIP[2] = 400; c.CLIP[3] = 300;
+      c.TEXTURE = 1; c.INDEX_FIRST = 0; c.INDEX_COUNT = 6; c.VERTEX_FIRST = 0; c.VERTEX_COUNT = 4;
+      f.COMMANDS = {c};
+      return f;
+    };
+
+    check(layer.active() == false, "layer: nothing showing at first");
+    send(imterm_wire::encode_hello(1, imterm_wire::FLAG_CLAIMS_VERTICAL) + imterm_wire::encode_texture(1, 0, 2, 2, 0, 0, 2, 2, white) +
+         imterm_wire::encode_frame(good_frame(1)));
+    check(layer.active() && layer.frame() != nullptr && layer.frame()->NUMBER == 1, "layer: a good frame shows");
+    check(layer.claims_vertical(), "layer: the hello's claim of vertical drags is heard");
+    check(made == 1 && put == 1, "layer: its texture was made and filled where the graphics are");
+    check(drew_color(red) && drew_color(backdrop), "layer: the frame is drawn (its rectangle and its backdrop)");
+
+    // Frames that are wrong are dropped, and the app is not shown.
+    send(imterm_wire::encode_bye());
+    check(layer.active() == false && freed == 1, "layer: bye brings the text back and lets go of the texture");
+    send(imterm_wire::encode_texture(1, 0, 2, 2, 0, 0, 2, 2, white));
+    const uint64_t dropped_before = layer.FRAMES_DROPPED.load();
+    {
+      std::string bad;
+      imterm_wire::FRAME f = good_frame(2);
+      f.INDICES[2] = 4;                                      // an index past the vertices of its command
+      bad += imterm_wire::encode_frame(f);
+      f = good_frame(3); f.VERTICES[1].X = NAN;
+      bad += imterm_wire::encode_frame(f);
+      f = good_frame(4); f.COMMANDS[0].TEXTURE = 9;           // a texture it never made
+      bad += imterm_wire::encode_frame(f);
+      f = good_frame(5); f.COMMANDS[0].INDEX_COUNT = 5;       // not whole triangles
+      bad += imterm_wire::encode_frame(f);
+      f = good_frame(6); f.COMMANDS[0].VERTEX_COUNT = 70000;  // more vertices than there are
+      bad += imterm_wire::encode_frame(f);
+      f = good_frame(7); f.COMMANDS[0].CLIP[0] = 500;         // a clip rectangle turned inside out
+      bad += imterm_wire::encode_frame(f);
+      bad += "\x1bP2iAAAA\x1b\\";                            // too short to be a frame
+      bad += "\x1bP2i!!!!\x1b\\";                            // not base64
+      send(bad);
+    }
+    check(layer.active() == false, "layer: frames that are wrong show nothing");
+    check(layer.FRAMES_DROPPED.load() > dropped_before, "layer: and are counted as dropped");
+    send(imterm_wire::encode_frame(good_frame(8)));
+    check(layer.active() && layer.frame()->NUMBER == 8, "layer: a good frame after them is shown");
+
+    // Counts that are far too big are refused before anything is made of them.
+    send(imterm_wire::encode_bye() + imterm_wire::encode_texture(1, 0, 2, 2, 0, 0, 2, 2, white));
+    {
+      std::vector<uint8_t> huge;
+      imterm_wire::put_u32(huge, imterm_wire::FRAME_MAGIC);
+      imterm_wire::put_u32(huge, 1); imterm_wire::put_u32(huge, 400); imterm_wire::put_u32(huge, 300);
+      imterm_wire::put_u32(huge, 4000000000u); imterm_wire::put_u32(huge, 4000000000u); imterm_wire::put_u32(huge, 4000000000u);
+      imterm_wire::put_u32(huge, 0); imterm_wire::put_u32(huge, 0);
+      send(imterm_wire::wrap(imterm_wire::T_FRAME, huge));
+    }
+    check(layer.active() == false, "layer: counts of four thousand million are refused");
+
+    // The user's way out, and what an app sends after it.
+    send(imterm_wire::encode_frame(good_frame(9)));
+    check(layer.active(), "layer: shown again");
+    layer.leave();
+    frames(3);
+    check(layer.active() == false, "layer: Leave app lets go of it");
+    send(imterm_wire::encode_frame(good_frame(10)));
+    check(layer.active() == false, "layer: and what the app sends after is ignored");
+    send(imterm_wire::encode_hello(1, 0) + imterm_wire::encode_texture(1, 0, 2, 2, 0, 0, 2, 2, white) + imterm_wire::encode_frame(good_frame(11)));
+    check(layer.active() && layer.frame()->NUMBER == 11, "layer: until it says hello again");
+
+    // A frame that packs: a great many rectangles go as a packed string, and are unpacked here.  What is wrong with a packed string is refused.
+    {
+      imterm_wire::FRAME f = good_frame(30);
+      for (int i = 0; i < 300; i++)
+      {
+        const uint32_t first = (uint32_t)f.VERTICES.size();
+        const float x = (float)(i % 20) * 18.0f;
+        const float y = (float)(i / 20) * 14.0f;
+        f.VERTICES.push_back({x, y, 0.5f, 0.5f, red});
+        f.VERTICES.push_back({x + 12, y, 0.5f, 0.5f, red});
+        f.VERTICES.push_back({x + 12, y + 10, 0.5f, 0.5f, red});
+        f.VERTICES.push_back({x, y + 10, 0.5f, 0.5f, red});
+        for (uint32_t k : {0u, 1u, 2u, 0u, 2u, 3u}) f.INDICES.push_back(first + k);
+      }
+      f.COMMANDS[0].INDEX_COUNT = (uint32_t)f.INDICES.size();
+      f.COMMANDS[0].VERTEX_COUNT = (uint32_t)f.VERTICES.size();
+      const std::string packed = imterm_wire::encode_frame(f);
+      check(packed.rfind("\x1bP6i", 0) == 0 && packed.size() < 20000, "packed: a frame of a thousand vertices (42 thousand bytes) goes as a packed string, and a small one");
+      send(imterm_wire::encode_bye() + imterm_wire::encode_hello(1, 0) + imterm_wire::encode_texture(1, 0, 2, 2, 0, 0, 2, 2, white) + packed);
+      check(layer.active() && layer.frame()->NUMBER == 30 && layer.frame()->VERTICES.size() == 1204, "packed: and it is unpacked here, every vertex");
+
+      const uint64_t dropped = layer.FRAMES_DROPPED.load();
+      std::vector<uint8_t> lie;                                 // says it unpacks to a million bytes, and does not
+      imterm_wire::put_u32(lie, imterm_wire::T_FRAME);
+      imterm_wire::put_u32(lie, 1000000);
+      for (int i = 0; i < 40; i++) lie.push_back((uint8_t)(i * 7));
+      std::vector<uint8_t> nested;                              // a packed string inside a packed string
+      imterm_wire::put_u32(nested, imterm_wire::T_COMPRESSED);
+      imterm_wire::put_u32(nested, 100);
+      for (int i = 0; i < 20; i++) nested.push_back(1);
+      std::vector<uint8_t> huge;                                // a size no frame has
+      imterm_wire::put_u32(huge, imterm_wire::T_FRAME);
+      imterm_wire::put_u32(huge, 4000000000u);
+      for (int i = 0; i < 20; i++) huge.push_back(1);
+      std::vector<uint8_t> short_one(5, 0);                     // too short to say anything
+      send(imterm_wire::wrap(imterm_wire::T_COMPRESSED, lie) + imterm_wire::wrap(imterm_wire::T_COMPRESSED, nested) +
+           imterm_wire::wrap(imterm_wire::T_COMPRESSED, huge) + imterm_wire::wrap(imterm_wire::T_COMPRESSED, short_one));
+      check(layer.FRAMES_DROPPED.load() >= dropped + 4, "packed: a lie about the size, a packed one in a packed one, a size no frame has, one cut short: all refused");
+      check(layer.active() && layer.frame()->NUMBER == 30, "packed: and the app that was showing goes on showing");
+    }
+
+    // The main thread does not wait for a big frame: while 160 thousand vertices (and a string of rubbish of 7 MiB) come in, no frame takes long.
+    {
+      imterm_wire::FRAME f = good_frame(40);
+      for (int i = 0; i < 40000; i++)
+      {
+        const uint32_t first = (uint32_t)f.VERTICES.size();
+        const float x = (float)(i % 100) * 4.0f, y = (float)(i / 100) * 0.7f;
+        f.VERTICES.push_back({x, y, 0.5f, 0.5f, (uint32_t)(i * 2654435761u) | 0xFF000000u});
+        f.VERTICES.push_back({x + 3, y, 0.5f, 0.5f, (uint32_t)(i * 40503u) | 0xFF000000u});
+        f.VERTICES.push_back({x + 3, y + 3, 0.5f, 0.5f, (uint32_t)(i * 69069u) | 0xFF000000u});
+        f.VERTICES.push_back({x, y + 3, 0.5f, 0.5f, red});
+        for (uint32_t k : {0u, 1u, 2u, 0u, 2u, 3u}) f.INDICES.push_back(first + k);
+      }
+      f.COMMANDS.clear();
+      for (uint32_t first = 0; first < f.VERTICES.size(); first += 60000)   // (a command takes up to 65535 vertices)
+      {
+        imterm_wire::COMMAND c;
+        c.CLIP[0] = 0; c.CLIP[1] = 0; c.CLIP[2] = 400; c.CLIP[3] = 300;
+        c.TEXTURE = 1;
+        c.VERTEX_FIRST = first;
+        c.VERTEX_COUNT = std::min<uint32_t>(60000, (uint32_t)f.VERTICES.size() - first);
+        c.INDEX_FIRST = first / 4 * 6;
+        c.INDEX_COUNT = c.VERTEX_COUNT / 4 * 6;
+        f.COMMANDS.push_back(c);
+      }
+      const std::string big = imterm_wire::encode_frame(f);
+      std::string rubbish = "\x1bP2i";                       // base64 that decodes and is no frame, as long as a string may be
+      rubbish.append((8u << 20) - 16, 'A');
+      rubbish += "\x1b\\";
+
+      FILE *out = fopen(file.c_str(), "wb");
+      fwrite(big.data(), 1, big.size(), out);
+      fwrite(rubbish.data(), 1, rubbish.size(), out);
+      fwrite(big.data(), 1, big.size(), out);
+      fclose(out);
+      io.AddKeyEvent(ImGuiMod_Ctrl, true);  press(ImGuiKey_U);  io.AddKeyEvent(ImGuiMod_Ctrl, false);
+      type("cat " + file);
+      press(ImGuiKey_Enter);
+      double longest = 0.0;
+      for (int i = 0; i < 150; i++)
+      {
+        const auto began = std::chrono::steady_clock::now();
+        frame();
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+        longest = std::max(longest, ms);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+      std::printf("  (longest frame while %zu KiB of frames and 8 MiB of rubbish came in: %.1f ms)\n", (2 * big.size() + rubbish.size()) / 1024, longest);
+      check(layer.frame() != nullptr && layer.frame()->NUMBER == 40 && layer.frame()->VERTICES.size() == 160004, "stream: the big frame was shown");
+      check(longest < 150.0, "stream: no frame of the main thread took more than 150 ms while the big strings came in and were checked");
+    }
+
+    // An app that runs here and is gone.
+    send(imterm_wire::encode_bye());
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);  press(ImGuiKey_U);  io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    type("sleep 2 & echo pid_is_$!");
+    press(ImGuiKey_Enter);
+    frames(15);
+    {
+      const std::string shown = screen_text();
+      const size_t at = shown.rfind("pid_is_");
+      const long pid = at == std::string::npos ? 0 : atol(shown.c_str() + at + 7);
+      check(pid > 1, "layer: (a program to stand for the app was started)");
+      send(imterm_wire::encode_hello((uint32_t)pid, imterm_wire::FLAG_LOCAL) + imterm_wire::encode_texture(1, 0, 2, 2, 0, 0, 2, 2, white) +
+           imterm_wire::encode_frame(good_frame(12)));
+      check(layer.active(), "layer: an app that runs here shows");
+      for (int i = 0; i < 80 && layer.active(); i++) frames(1, 50);
+      check(layer.active() == false, "layer: and when that program is gone, so is the app");
+    }
+
+    // An app that goes quiet.
+    send(imterm_wire::encode_hello(1, 0) + imterm_wire::encode_texture(1, 0, 2, 2, 0, 0, 2, 2, white) + imterm_wire::encode_frame(good_frame(13)));
+    check(layer.active(), "layer: shown");
+    for (int i = 0; i < 40; i++) frames(1, 100);               // four seconds: heard of nothing, but not long enough
+    check(layer.active(), "layer: quiet for four seconds is not gone");
+    send(imterm_wire::encode_heartbeat());
+    for (int i = 0; i < 40; i++) frames(1, 100);
+    check(layer.active(), "layer: a heartbeat keeps it");
+    for (int i = 0; i < 90 && layer.active(); i++) frames(1, 100);
+    check(layer.active() == false, "layer: quiet for more than five seconds is gone");
+
+    // The console itself still works.
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);  press(ImGuiKey_U);  io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    type("echo back_to_text_$((6*7))");
+    press(ImGuiKey_Enter);
+    frames(20);
+    check(screen_text().find("back_to_text_42") != std::string::npos, "layer: the text is back once the app is gone");
+    check(made > 0 && made == freed, "layer: every texture made was let go of");
+    SCREEN.set_layer_textures(LAYER_TEXTURES());
+  }
+
+
+  // ---- An ImGui app really running in the console (tests/layer_probe.cpp, built with the library): drawn, and the pointer and keys reach it.
+  if (getenv("LAYER_PROBE") != nullptr)
+  {
+    static int made = 0;
+    static uint64_t next_handle = 500;
+    LAYER_TEXTURES fake;
+    fake.CREATE = [](int, int) -> uint64_t { made++; return next_handle++; };
+    fake.UPDATE = [](uint64_t, int, int, int, int, const uint8_t *) {};
+    fake.DESTROY = [](uint64_t) {};
+    SCREEN.set_layer_textures(fake);
+
+    const char *tmp = getenv("TMPDIR");
+    const std::string log_file = std::string(tmp != nullptr && *tmp != '\0' ? tmp : "/tmp") + "/imterm_test/probe.log";
+    auto log_text = [&]()
+    {
+      std::string all;
+      if (FILE *in = fopen(log_file.c_str(), "r"))
+      {
+        char line[256];
+        while (fgets(line, sizeof line, in) != nullptr) all += line;
+        fclose(in);
+      }
+      return all;
+    };
+    auto count_of = [&](const std::string &what)
+    {
+      const std::string all = log_text();
+      int n = 0;
+      for (size_t at = all.find(what); at != std::string::npos; at = all.find(what, at + 1)) n++;
+      return n;
+    };
+    IMGUI_LAYER &layer = term().imgui_layer();
+
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);  press(ImGuiKey_U);  io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    type(std::string(getenv("LAYER_PROBE")) + " " + log_file);
+    press(ImGuiKey_Enter);
+    for (int i = 0; i < 80 && layer.active() == false; i++) frames(1, 50);
+    frames(10);
+    check(layer.active(), "app: an ImGui app run in the console is shown");
+    check(log_text().find("started") != std::string::npos, "app: it found it was inside imterm and started");
+    check(log_text().find("size ") != std::string::npos && log_text().find("size 0x") == std::string::npos, "app: it was told how big its window is");
+    check(made >= 2, "app: its font texture and its own picture were made on this side");
+
+    // The window changing size: the app is told.
+    {
+      const int told = count_of("size ");
+      io.DisplaySize = ImVec2(700, 420);
+      frames(15, 30);
+      check(count_of("size ") > told, "app: told again when the window changes size");
+      io.DisplaySize = ImVec2(900, 520);
+      frames(15, 30);
+    }
+
+    const ImVec2 origin = SCREEN.text_origin();
+    auto point = [&](float x, float y) { io.AddMousePosEvent(origin.x + x, origin.y + y); frames(2, 20); };
+    auto click = [&](float x, float y)
+    {
+      point(x, y);
+      io.AddMouseButtonEvent(0, true);  frames(3, 20);
+      io.AddMouseButtonEvent(0, false); frames(8, 20);
+    };
+
+    click(100, 55);                                  // the button
+    check(count_of("button 1") == 1, "app: a click on its button reached it");
+    click(500, 300);                                 // nowhere
+    check((count_of("button 1") == 1 && count_of("button 2") == 0), "app: a click that is not on the button does not press it");
+
+    // A press that the console takes (a swipe) is not a click.
+    point(100, 55);
+    io.AddMouseButtonEvent(0, true);  frames(1, 10);
+    io.AddMousePosEvent(origin.x + 260, origin.y + 55);  frames(1, 10);
+    io.AddMouseButtonEvent(0, false); frames(10, 20);
+    check((count_of("button 1") == 1 && count_of("button 2") == 0), "app: a swipe that began on its button is not a click");
+
+    // A long press is the console's (its menu): held on the button and let go over it, the app must not take it for a click.
+    point(100, 55);
+    io.AddMouseButtonEvent(0, true);  frames(45, 20);
+    io.AddMouseButtonEvent(0, false); frames(10, 20);
+    {
+      // (While the menu is up, with the button let go: the app must not still think it is held.)
+      const std::string all = log_text();
+      const size_t held = all.rfind("button held");
+      const size_t let_go = all.rfind("button let go");
+      check(count_of("button ") >= 1 && held != std::string::npos && let_go != std::string::npos && let_go > held,
+            "app: a long press on its button is cancelled for it (not held, not a click)");
+    }
+    click(700, 450);                                  // (closes the menu, if it is still open; and is nothing to the app)
+    frames(10);
+
+    click(100, 100);                                 // the text box
+    type("hi");
+    frames(10);
+    check(log_text().find("text hi") != std::string::npos, "app: keys typed reached its text box");
+
+    press(ImGuiKey_F5);
+    frames(10);
+    check(count_of("key F5") == 1, "app: a function key reached it");
+
+    point(100, 55);
+    io.AddMouseWheelEvent(0.0f, 1.0f);
+    frames(10);
+    check(log_text().find("wheel") != std::string::npos, "app: the wheel reached it");
+
+    // Ctrl+C ends it, the text comes back.
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);  press(ImGuiKey_C);  io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    for (int i = 0; i < 60 && log_text().find("bye") == std::string::npos; i++) frames(1, 50);
+    frames(15);
+    check(log_text().find("bye") != std::string::npos, "app: Ctrl+C asked it to end, and it said bye");
+    check(layer.active() == false, "app: and the text is back");
+
+    // A swipe up or down is the console's (it asks before closing), unless the app says it takes vertical drags.
+    {
+      SD.add_terminal();
+      frames(20);
+      SD.PANEL_CONTROL.PANELS.TERMINAL_SELECTED = 0;
+      frames(5);
+      IMGUI_LAYER &first = SD.TERMINAL_THREADS[0]->imgui_layer();
+      auto asking = [&]()
+      {
+        for (const ImGuiWindow *window : ImGui::GetCurrentContext()->Windows)
+        {
+          if (window->Active && std::strstr(window->Name, "##ok_cancel") != nullptr) return true;
+        }
+        return false;
+      };
+      auto swipe_up = [&]()
+      {
+        io.AddMousePosEvent(450.0f, 300.0f);       frames(1, 10);
+        io.AddMouseButtonEvent(0, true);           frames(1, 10);
+        io.AddMousePosEvent(450.0f, 100.0f);       frames(1, 10);
+        io.AddMouseButtonEvent(0, false);          frames(5, 10);
+      };
+      auto start_probe = [&](bool claims)
+      {
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);  press(ImGuiKey_U);  io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        type(std::string(getenv("LAYER_PROBE")) + " " + log_file + (claims ? " claim" : ""));
+        press(ImGuiKey_Enter);
+        for (int i = 0; i < 80 && first.active() == false; i++) frames(1, 50);
+        frames(10);
+      };
+      auto stop_probe = [&]()
+      {
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);  press(ImGuiKey_C);  io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        for (int i = 0; i < 60 && first.active(); i++) frames(1, 50);
+        frames(10);
+      };
+
+      start_probe(false);
+      check(first.active() && first.claims_vertical() == false, "app: (an app that does not claim vertical drags)");
+      swipe_up();
+      check(asking(), "app: a swipe up on it is the console's: it asks before closing");
+      press(ImGuiKey_Escape);
+      frames(5);
+      check(asking() == false, "app: (and Esc answers no)");
+      stop_probe();
+
+      start_probe(true);
+      check(first.active() && first.claims_vertical(), "app: (an app that claims them)");
+      swipe_up();
+      check(asking() == false, "app: a swipe up on an app that claims vertical drags is left to the app");
+      stop_probe();
+
+      while (SD.TERMINAL_THREADS.size() > 1) { SD.TERMINAL_THREADS.pop_back(); }
+      SD.PANEL_CONTROL.PANELS.TERMINAL_SELECTED = 0;
+      frames(5);
+    }
+
+    // An app that is not told by its environment that it is in imterm (as over ssh, or after sudo) asks the terminal, and is answered.
+    {
+      IMGUI_LAYER &here = term().imgui_layer();
+      io.AddKeyEvent(ImGuiMod_Ctrl, true);  press(ImGuiKey_U);  io.AddKeyEvent(ImGuiMod_Ctrl, false);
+      type("env -u IMTERM_IMGUI " + std::string(getenv("LAYER_PROBE")) + " " + log_file);
+      press(ImGuiKey_Enter);
+      for (int i = 0; i < 100 && here.active() == false; i++) frames(1, 50);
+      frames(10);
+      check(here.active() && log_text().find("started") != std::string::npos, "asked: an app with no word in its environment asked the terminal, and was answered");
+      check(log_text().find("size ") != std::string::npos && log_text().find("size 0x") == std::string::npos, "asked: and knows how big its window is");
+      click(100, 55);
+      check(count_of("button 1") == 1, "asked: and the pointer reaches it as for any other");
+      io.AddKeyEvent(ImGuiMod_Ctrl, true);  press(ImGuiKey_C);  io.AddKeyEvent(ImGuiMod_Ctrl, false);
+      for (int i = 0; i < 60 && here.active(); i++) frames(1, 50);
+      frames(10);
+      check(here.active() == false, "asked: (and it ends as the others do)");
+    }
+
+    // Through a relay that stands in for ssh: bytes pass in small pieces, slowly, both ways, and the environment does not cross
+    //  (a real ssh cannot be had here).  The frames must come through whole, the question is answered, and keys and the pointer go back.
+    {
+      IMGUI_LAYER &here = term().imgui_layer();
+      io.AddKeyEvent(ImGuiMod_Ctrl, true);  press(ImGuiKey_U);  io.AddKeyEvent(ImGuiMod_Ctrl, false);
+      std::remove(log_file.c_str());
+      type("env -u IMTERM_IMGUI python3 " + std::string(getenv("RELAY")) + " 61 2 " + std::string(getenv("LAYER_PROBE")) + " " + log_file);
+      press(ImGuiKey_Enter);
+      for (int i = 0; i < 300 && here.active() == false; i++) frames(1, 50);
+      frames(20);
+      check(here.active(), "relay: an app behind a slow relay that cuts it into pieces is shown");
+      click(100, 55);
+      frames(20);
+      check(count_of("button 1") == 1, "relay: and its button is pressed through it");
+      click(100, 100);
+      type("ssh");
+      for (int i = 0; i < 40 && log_text().find("text ssh") == std::string::npos; i++) frames(1, 50);
+      check(log_text().find("text ssh") != std::string::npos, "relay: and keys typed reach it");
+      io.AddKeyEvent(ImGuiMod_Ctrl, true);  press(ImGuiKey_C);  io.AddKeyEvent(ImGuiMod_Ctrl, false);
+      for (int i = 0; i < 100 && here.active(); i++) frames(1, 50);
+      frames(20);
+      check(here.active() == false, "relay: Ctrl+C ends it, and the text is back");
+    }    io.AddKeyEvent(ImGuiMod_Ctrl, true);  press(ImGuiKey_U);  io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    type("echo after_the_app_$((6*7))");
+    press(ImGuiKey_Enter);
+    frames(20);
+    check(screen_text().find("after_the_app_42") != std::string::npos, "app: the shell has the terminal back, as it was (echo and all)");
+    SCREEN.set_layer_textures(LAYER_TEXTURES());
+  }
 
   printf("%d checks, %d failed\n", CHECKS, FAILS);
   ImGui::DestroyContext();

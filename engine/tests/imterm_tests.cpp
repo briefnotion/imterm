@@ -45,6 +45,8 @@ struct Spy : EmulatorListener {
     std::vector<std::string> events;
     void regis(int mode, std::string_view data) override { events.push_back("regis " + std::to_string(mode) + " " + std::string(data)); }
     void cells_wiped(int row, int from, int to) override { events.push_back("wiped " + std::to_string(row) + " " + std::to_string(from) + " " + std::to_string(to)); }
+    void layer(int type, std::string_view data) override { events.push_back("layer " + std::to_string(type) + " " + std::string(data)); }
+    void layer_query() override { events.push_back("query"); }
     void screen_cleared() override { events.push_back("cleared"); }
     void screen_reset() override { events.push_back("reset"); }
     void window_reported(int cols, int rows, int cw, int ch) override {
@@ -195,6 +197,29 @@ int main() {
         spy.events.clear();
         e.feed("\x1b[18t");                                      // the size in cells says nothing about pixels: not passed on
         CHECK(spy.events.empty());
+    }
+    {   // the ImGui layer: its strings go to the listener when it is asked for, and are thrown away when not
+        Emulator e(4, 10);
+        Spy spy;
+        e.set_listener(&spy);
+        e.feed("\x1bP1iAAAA\x1b\\");
+        CHECK(spy.events.empty());                               // not asked for
+        e.set_layer(true);
+        e.feed("\x1bP2iQUJD\x1b\\");
+        CHECK(spy.events.size() == 1 && spy.events[0] == "layer 2 QUJD");
+        e.feed("x");
+        CHECK_EQ(e.cell(0, 0).ch, (char32_t)'x');                // and the text goes on as before
+        spy.events.clear();
+        e.feed("\x1bP?2iQUJD\x1b\\");
+        CHECK(spy.events.empty());                               // a marker: not ours
+        e.feed("\x1b_I?\x1b\\");
+        CHECK(spy.events.size() == 1 && spy.events[0] == "query");   // the question of an app in the console
+        spy.events.clear();
+        e.feed("\x1b_Ix\x1b\\" "\x1b_hello\x1b\\");
+        CHECK(spy.events.empty());                               // other APCs are nothing
+        e.set_layer(false);
+        e.feed("\x1b_I?\x1b\\");
+        CHECK(spy.events.empty());                               // and with the layer off, nothing is asked
     }
     {   // without set_regis, ReGIS is thrown away and the listener hears nothing of it
         Emulator e(4, 10);

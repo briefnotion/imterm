@@ -23,6 +23,7 @@
 #include <filesystem> // For std::filesystem::exists
 #include <functional>
 #include <memory>
+#include <unordered_map>
 
 // Rasfled Includes
 #include "system.h"
@@ -35,6 +36,7 @@
 #include "radial_menu.h"
 #include "radial_config.h"
 #include "radial_editor.h"
+#include "imgui_layer.h"
 
 // IMGui Includes
 #include "imgui.h"
@@ -42,6 +44,16 @@
 using namespace std;
 
 // ---------------------------------------------------------------------------------------
+
+// What the screen needs of the graphics for an ImGui app running in a console (its pictures and its font are textures).  The host makes
+//  them: this file knows no graphics library.  CREATE makes an empty RGBA texture and gives its handle (0: it could not); UPDATE puts
+//  pixels (RGBA, W x H) at X, Y in it; DESTROY lets it go.  All are called from the drawing thread.  Without them an app is not shown.
+struct LAYER_TEXTURES
+{
+  std::function<uint64_t(int, int)> CREATE;
+  std::function<void(uint64_t, int, int, int, int, const uint8_t *)> UPDATE;
+  std::function<void(uint64_t)> DESTROY;
+};
 
 class TERMINAL_SCREEN
 {
@@ -118,11 +130,12 @@ class TERMINAL_SCREEN
   // What each ID the menu gives back stands for.  (Rebuilt with the menu at every long press; ID 0 is nothing.)
   struct MENU_TARGET
   {
-    enum class DO { RUN, ADD_COMMAND, ADD_INTERNAL, EDIT };
+    enum class DO { RUN, ADD_COMMAND, ADD_INTERNAL, EDIT, LEAVE };
     DO WHAT = DO::RUN;
     std::vector<int> PATH;                          // RUN: the entry.  ADD: the entry whose list it goes in.
   };
   std::vector<MENU_TARGET> MENU_TARGETS;
+  LAYER_TEXTURES LAYER_HOOKS;
   int menu_target(MENU_TARGET::DO What, const std::vector<int> &Path);
   std::vector<RADIAL_ITEM> menu_list(TERMINAL &Term, const std::vector<MENU_ENTRY> &Items, const std::vector<int> &Parent);
   std::vector<RADIAL_ACTION_INFO> action_infos() const;
@@ -130,6 +143,13 @@ class TERMINAL_SCREEN
   void run_action(const std::string &Key, TERMINAL &Term);
   void run_menu_item(system_data &sdSysData, TERMINAL &Term, const MENU_TARGET &Target);
   RADIAL_STYLE menu_style(system_data &sdSysData) const;
+
+  // An ImGui app in a console (imgui_layer.h): its textures are made here, where the graphics are, and its frame is drawn in place of the text.
+  void layer_textures(TERMINAL &Term);              // Do the texture work that is waiting.
+  void layer_release(TERMINAL &Term);               // The console is going: let go of its textures.
+  void draw_layer(ImDrawList *List, TERMINAL &Term, const imterm_wire::FRAME &Frame, ImVec2 Origin, ImVec2 Size);
+  void layer_tell_size(TERMINAL &Term, ImVec2 Size, float Cell_W, float Cell_H);     // How big its window is, when that changed (or the app is new).
+  void layer_pointer(system_data &sdSysData, TERMINAL &Term, bool Hovered, bool Active);   // The pointer while an app is showing.
 
   void long_press(system_data &sdSysData, TERMINAL &Term, ImVec2 At);
   // The menu while it is up: what is under the pointer, doing what was chosen, and drawing it.
@@ -213,6 +233,12 @@ class TERMINAL_SCREEN
 
   // Where the radial menu's items are kept (radial_config.h), as a JSON file.  Before the first long press.  Empty: not kept.
   void set_menu_file(const std::string &Path);
+
+  // The graphics for an ImGui app running in a console (see LAYER_TEXTURES above).  Before one runs.
+  void set_layer_textures(LAYER_TEXTURES Hooks) { LAYER_HOOKS = std::move(Hooks); }
+
+  // Where the text (and an ImGui app's window) starts on the screen, as of the last frame.
+  ImVec2 text_origin() const { return TEXT_ORIGIN; }
   // Something the "internal" items of the menu can do besides Copy and Paste.  Key is what the file holds, Label what is shown.
   void add_action(const std::string &Key, const std::string &Label, std::function<void()> Run);
   RADIAL_CONFIG& menu_config() { return MENU_CONFIG; }

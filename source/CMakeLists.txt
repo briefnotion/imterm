@@ -31,6 +31,7 @@ endif()
 target_include_directories(imterm PRIVATE
   ${IMGUI_DIR}
   ${IMGUI_DIR}/backends
+  ${CMAKE_CURRENT_SOURCE_DIR}/../imterm_remote       # imterm_wire.h: what an ImGui app and imterm say to each other
 )
 
 target_sources(imterm PRIVATE
@@ -50,6 +51,7 @@ target_sources(imterm PRIVATE
   radial_menu.cpp
   radial_config.cpp
   radial_editor.cpp
+  imgui_layer.cpp
   main.cpp
 )
 

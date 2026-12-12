@@ -270,7 +270,7 @@ void TERMINAL::start_shell()
   {
     const std::string_view line = *entry;
     const std::string_view name = line.substr(0, line.find('='));
-    if (name != "TERM" && name != "COLORTERM" && name != "IMTERM" && name != "LINES" && name != "COLUMNS")
+    if (name != "TERM" && name != "COLORTERM" && name != "IMTERM" && name != "IMTERM_IMGUI" && name != "LINES" && name != "COLUMNS")
     {
       environment.emplace_back(line);
     }
@@ -278,6 +278,7 @@ void TERMINAL::start_shell()
   environment.emplace_back("TERM=xterm-256color");
   environment.emplace_back("COLORTERM=truecolor");
   environment.emplace_back("IMTERM=1");
+  environment.emplace_back("IMTERM_IMGUI=1");       // (an ImGui app may draw in this console: see imterm_remote)
   std::vector<char*> envp;
   for (std::string &line : environment)
   {
@@ -340,6 +341,7 @@ void TERMINAL::create()
     std::lock_guard<std::mutex> lock(BUF_MUTEX);
     EMU.set_listener(this);
     EMU.set_regis(true);
+    EMU.set_layer(true);
     EMU.set_pull_back_on_grow(true);      // A taller window brings the scrollback back onto the screen.
     tell_size();
   }
@@ -389,6 +391,25 @@ void TERMINAL::send_command(const std::string& Characters)
 {
   VIEW_OFFSET = 0;                      // Typing shows you the live screen.
   write_all(Characters.data(), Characters.size());
+}
+
+bool TERMINAL::send_event(const std::string& Data)
+{
+  if (MASTER_FD < 0)
+  {
+    return false;
+  }
+  // One write, never waited for: an app that reads nothing (it hangs) must not hold up the screen.  What does not fit is lost.
+  for (int tries = 0; tries < 3; tries++)
+  {
+    const ssize_t n = ::write(MASTER_FD, Data.data(), Data.size());
+    if (n < 0 && errno == EINTR)
+    {
+      continue;
+    }
+    return n == (ssize_t)Data.size();
+  }
+  return false;
 }
 
 void TERMINAL::paste(const std::string& Text)
@@ -559,6 +580,8 @@ void TERMINAL::reader_thread()
       break;                                  // Told to stop.
     }
 
+    LAYER.tick(std::chrono::steady_clock::now());      // Is the ImGui app still there?
+
     // The shell may end while something it started in the background still holds the terminal: no end of file comes then.
     if (shell_ended == false && std::chrono::steady_clock::now() - looked_for_shell > std::chrono::milliseconds(500))
     {
@@ -603,6 +626,8 @@ void TERMINAL::reader_thread()
         std::lock_guard<std::mutex> lock(BUF_MUTEX);
         EMU.feed(buf, (size_t)got);
         reply = EMU.take_reply();
+        reply += LAYER_REPLY;                   // (an app asked if it is in imterm)
+        LAYER_REPLY.clear();
 
         if (EMU.rows() != TOLD_ROWS || EMU.cols() != TOLD_COLS)
         {
@@ -623,6 +648,8 @@ void TERMINAL::reader_thread()
         }
         LAST_PUSHED = pushed;
       }
+
+      reply += LAYER.process(PID.load());       // (an ImGui app's strings, decoded and checked now that the screen is free)
 
       if (reply.empty() == false)
       {
@@ -673,6 +700,20 @@ void TERMINAL::tell_output()
 void TERMINAL::regis(int Mode, std::string_view Data)
 {
   PLOT.decode(Data, std::min(1000, Mode));
+}
+
+void TERMINAL::layer(int Type, std::string_view Data)
+{
+  LAYER.push(Type, Data);                     // (copied; the work is done after the screen is let go of)
+}
+
+void TERMINAL::layer_query()
+{
+  // Yes: and the size of the window an app would have, in pixels, and of a character.
+  const int cell_w = std::max(1, (int)std::lround(CELL_REAL_W > 0.0f ? CELL_REAL_W : 9.0f));
+  const int cell_h = std::max(1, (int)std::lround(CELL_REAL_H > 0.0f ? CELL_REAL_H : 18.0f));
+  LAYER_REPLY += "\x1b_I!;" + std::to_string(imterm_wire::VERSION) + ";" + std::to_string(EMU.cols() * cell_w) + ";" +
+                 std::to_string(EMU.rows() * cell_h) + ";" + std::to_string(cell_w) + ";" + std::to_string(cell_h) + "\x1b\\";
 }
 
 void TERMINAL::cells_wiped(int Row, int From, int To)

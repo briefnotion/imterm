@@ -354,10 +354,19 @@ void Emulator::set_graphics(int cell_w, int cell_h, bool sixel) {
 
 // ESC P params q data ESC \ : a Sixel picture, and ESC P params p data ESC \ : ReGIS. With Sixel off (the real terminal could not show
 // pictures) both are discarded.
+// imterm: ESC _ I ? ESC \ is an ImGui app asking whether it is in imterm; anything else in an APC is ignored, as it always was.
+void Emulator::apc(std::string_view text) {
+    if (text == "I?" && layer_to_listener_ && listener_) listener_->layer_query();
+}
+
 void Emulator::dcs(const Params& p, char marker, std::string_view inter, char final, std::string_view data) {
     if (final == 'p' && marker == 0 && inter.empty() && regis_to_listener_ && listener_) {            // imterm: the front end draws ReGIS
         listener_->regis(p.get(0, 0), data);
         return;
+    }
+    if (final == 'i') {                                                                               // imterm: the ImGui layer
+        if (marker == 0 && inter.empty() && layer_to_listener_ && listener_) listener_->layer(p.get(0, 0), data);
+        return;                                                                                       // (thrown away when nobody wants it)
     }
     if ((final != 'q' && final != 'p') || marker != 0 || !inter.empty() || !sixel_) return;
     if (final == 'p') { regis_string(p.get(0, 0), data); return; }

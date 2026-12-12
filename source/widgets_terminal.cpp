@@ -719,12 +719,28 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
           }
         };
 
-        // Backgrounds, then the graphics, then the letters.
-        draw_rows(sdSysData, Term, text_screen_position, cell_width, font_height, term_rows, term_cols,
-                  draw_graphics);
+        // An ImGui app is showing: its frame takes the place of the text (see imgui_layer.h).
+        layer_textures(Term);
+        layer_tell_size(Term, ImVec2(cell_width * term_cols, font_height * term_rows), cell_width, font_height);
+        const bool layer_shown = Term.imgui_layer().active();
+        if (layer_shown)
+        {
+          const std::shared_ptr<const imterm_wire::FRAME> frame = Term.imgui_layer().frame();
+          if (frame)
+          {
+            draw_layer(ImGui::GetWindowDrawList(), Term, *frame, text_screen_position,
+                       ImVec2(cell_width * term_cols, font_height * term_rows));
+          }
+        }
+        else
+        {
+          // Backgrounds, then the graphics, then the letters.
+          draw_rows(sdSysData, Term, text_screen_position, cell_width, font_height, term_rows, term_cols,
+                    draw_graphics);
+        }
 
         // Looking back: say so, and how far, at the top right.
-        if (Term.view_offset() > 0)
+        if (layer_shown == false && Term.view_offset() > 0)
         {
           const std::string note = " scrollback " + std::to_string(Term.view_offset()) + "/" + std::to_string(Term.scrollback_lines()) + "  Shift+End: live ";
           const ImVec2 note_size = ImGui::CalcTextSize(note.c_str());
@@ -785,6 +801,261 @@ static std::string mouse_report(int Button, int Col, int Row, bool Release, bool
   return std::string("\x1B[M") + (char)(32 + old_code) + (char)(33 + Col) + (char)(33 + Row);
 }
 
+// ---------------------------------------------------------------------------------------
+// An ImGui app in the console
+
+void TERMINAL_SCREEN::layer_textures(TERMINAL &Term)
+{
+  IMGUI_LAYER &layer = Term.imgui_layer();
+  const std::vector<IMGUI_LAYER::TEXTURE_OP> ops = layer.take_texture_ops();
+  if (ops.empty())
+  {
+    return;
+  }
+
+  for (const IMGUI_LAYER::TEXTURE_OP &op : ops)
+  {
+    if (!LAYER_HOOKS.CREATE || !LAYER_HOOKS.UPDATE || !LAYER_HOOKS.DESTROY)
+    {
+      break;                                          // (nothing here can make a texture: the frame draws nothing)
+    }
+    switch (op.KIND)
+    {
+      case IMGUI_LAYER::TEXTURE_OP::KIND_OF::CREATE:
+      {
+        const uint64_t handle = LAYER_HOOKS.CREATE(op.W, op.H);
+        if (handle != 0)
+        {
+          layer.HANDLES[op.ID] = handle;
+        }
+        break;
+      }
+      case IMGUI_LAYER::TEXTURE_OP::KIND_OF::UPDATE:
+      {
+        const auto found = layer.HANDLES.find(op.ID);
+        if (found != layer.HANDLES.end())
+        {
+          LAYER_HOOKS.UPDATE(found->second, op.X, op.Y, op.W, op.H, op.PIXELS.data());
+        }
+        break;
+      }
+      case IMGUI_LAYER::TEXTURE_OP::KIND_OF::FREE:
+      {
+        const auto found = layer.HANDLES.find(op.ID);
+        if (found != layer.HANDLES.end())
+        {
+          LAYER_HOOKS.DESTROY(found->second);
+          layer.HANDLES.erase(found);
+        }
+        break;
+      }
+    }
+  }
+}
+
+void TERMINAL_SCREEN::layer_release(TERMINAL &Term)
+{
+  IMGUI_LAYER &layer = Term.imgui_layer();
+  layer.leave();
+  layer_textures(Term);                               // (the work that was waiting, with the frees leave() made)
+  if (LAYER_HOOKS.DESTROY)
+  {
+    for (const auto &handle : layer.HANDLES)
+    {
+      LAYER_HOOKS.DESTROY(handle.second);
+    }
+  }
+  layer.HANDLES.clear();
+}
+
+void TERMINAL_SCREEN::draw_layer(ImDrawList *List, TERMINAL &Term, const imterm_wire::FRAME &Frame, ImVec2 Origin, ImVec2 Size)
+{
+  const std::unordered_map<uint32_t, uint64_t> &handles = Term.imgui_layer().HANDLES;
+  const ImVec2 far_corner = ImVec2(Origin.x + Size.x, Origin.y + Size.y);
+
+  List->PushClipRect(Origin, far_corner, true);
+  List->AddRectFilled(Origin, far_corner, Frame.CLEAR);
+
+  for (const imterm_wire::COMMAND &command : Frame.COMMANDS)
+  {
+    if (command.INDEX_COUNT == 0)
+    {
+      continue;
+    }
+    const auto handle = handles.find(command.TEXTURE);
+    if (handle == handles.end())
+    {
+      continue;                                       // (a texture that is not made, or could not be)
+    }
+    // (Without large mesh support a list of 16 bit indices holds 64K vertices: what does not fit is left out, as ImGui itself would fail.)
+    if (sizeof(ImDrawIdx) == 2 && (List->Flags & ImDrawListFlags_AllowVtxOffset) == 0 &&
+        List->_VtxCurrentIdx + command.VERTEX_COUNT >= (1u << 16))
+    {
+      continue;
+    }
+
+    List->PushClipRect(ImVec2(Origin.x + command.CLIP[0], Origin.y + command.CLIP[1]),
+                       ImVec2(Origin.x + command.CLIP[2], Origin.y + command.CLIP[3]), true);
+#if IMGUI_VERSION_NUM >= 19200
+    List->PushTexture(ImTextureRef((ImTextureID)(uintptr_t)handle->second));
+#else
+    List->PushTextureID((ImTextureID)(uintptr_t)handle->second);
+#endif
+
+    List->PrimReserve((int)command.INDEX_COUNT, (int)command.VERTEX_COUNT);
+    const unsigned int base = List->_VtxCurrentIdx;       // (after the reserve: it knows if a new run of vertices began)
+    for (uint32_t v = command.VERTEX_FIRST; v < command.VERTEX_FIRST + command.VERTEX_COUNT; v++)
+    {
+      const imterm_wire::VERTEX &vertex = Frame.VERTICES[v];
+      List->PrimWriteVtx(ImVec2(Origin.x + vertex.X, Origin.y + vertex.Y), ImVec2(vertex.U, vertex.V), vertex.COLOR);
+    }
+    for (uint32_t i = command.INDEX_FIRST; i < command.INDEX_FIRST + command.INDEX_COUNT; i++)
+    {
+      List->PrimWriteIdx((ImDrawIdx)(base + (Frame.INDICES[i] - command.VERTEX_FIRST)));
+    }
+
+#if IMGUI_VERSION_NUM >= 19200
+    List->PopTexture();
+#else
+    List->PopTextureID();
+#endif
+    List->PopClipRect();
+  }
+
+  List->PopClipRect();
+}
+
+void TERMINAL_SCREEN::layer_tell_size(TERMINAL &Term, ImVec2 Size, float Cell_W, float Cell_H)
+{
+  IMGUI_LAYER &layer = Term.imgui_layer();
+  IMGUI_LAYER::POINTER_STATE &state = layer.POINTER;
+  const int width = (int)Size.x;
+  const int height = (int)Size.y;
+  const int cell_w = (int)std::lround(Cell_W);
+  const int cell_h = (int)std::lround(Cell_H);
+  const uint32_t generation = layer.GENERATION.load();
+
+  if (generation == 0 || width < 1 || height < 1)
+  {
+    return;                                           // (no app has said hello: nobody to tell)
+  }
+  if (generation != state.TOLD_GENERATION || width != state.TOLD_W || height != state.TOLD_H ||
+      cell_w != state.TOLD_CELL_W || cell_h != state.TOLD_CELL_H)
+  {
+    if (Term.send_event("\x1b_Is;" + std::to_string(width) + ";" + std::to_string(height) + ";" +
+                        std::to_string(cell_w) + ";" + std::to_string(cell_h) + "\x1b\\"))
+    {
+      state.TOLD_GENERATION = generation;             // (not marked when it did not go: it is tried again next frame)
+      state.TOLD_W = width;
+      state.TOLD_H = height;
+      state.TOLD_CELL_W = cell_w;
+      state.TOLD_CELL_H = cell_h;
+    }
+  }
+}
+
+// The pointer while an ImGui app shows: where it is, the buttons and the wheel go to the app as they happen, in pixels from the top left of
+//  its window.  The gestures are still watched: a long press (the menu) and a swipe belong to the console, and the app is told the press
+//  was cancelled.  A swipe up or down is left to an app that takes vertical drags itself.
+void TERMINAL_SCREEN::layer_pointer(system_data &sdSysData, TERMINAL &Term, bool Hovered, bool Active)
+{
+  const ImGuiIO &io = ImGui::GetIO();
+  const unsigned long time = sdSysData.PROGRAM_TIME.current_frame_time();
+  IMGUI_LAYER &layer = Term.imgui_layer();
+  IMGUI_LAYER::POINTER_STATE &state = layer.POINTER;
+
+  auto event = [&](const std::string &Body) { return Term.send_event("\x1b_I" + Body + "\x1b\\"); };
+  auto cancel = [&]()
+  {
+    if (state.BUTTONS & 1)
+    {
+      event("c");
+    }
+    state.BUTTONS &= ~1;
+    state.SUPPRESSED = true;
+  };
+
+  POINTER_EVENTS.clear();
+  POINTER.update(time, Active && ImGui::IsMouseDown(ImGuiMouseButton_Left), io.MousePos.x, io.MousePos.y, POINTER_EVENTS);
+  for (const POINTER_GESTURE::EVENT &gesture : POINTER_EVENTS)
+  {
+    if (gesture.WHAT == POINTER_GESTURE::KIND::LONG_PRESS)
+    {
+      cancel();
+      long_press(sdSysData, Term, ImVec2(gesture.X, gesture.Y));
+    }
+    else if (gesture.WHAT == POINTER_GESTURE::KIND::SWIPE)
+    {
+      const bool vertical = gesture.WAY == POINTER_GESTURE::DIRECTION::UP || gesture.WAY == POINTER_GESTURE::DIRECTION::DOWN;
+      if (vertical == false || layer.claims_vertical() == false)
+      {
+        cancel();
+        swipe(sdSysData, gesture.WAY);
+      }
+    }
+  }
+
+  menu_terminal(sdSysData, &Term, Active && ImGui::IsMouseDown(ImGuiMouseButton_Left), Active);
+  if (MENU.is_open())
+  {
+    cancel();
+    return;                                           // the pointer is the menu's
+  }
+  if (ImGui::IsMouseDown(ImGuiMouseButton_Left) == false)
+  {
+    state.SUPPRESSED = false;
+  }
+
+  const int x = (int)std::lround(io.MousePos.x - TEXT_ORIGIN.x);
+  const int y = (int)std::lround(io.MousePos.y - TEXT_ORIGIN.y);
+  const bool inside = Hovered || state.BUTTONS != 0;
+
+  // Where it is (before a press, so the app knows where the press is).
+  if (inside && (state.INSIDE == false || x != state.X || y != state.Y))
+  {
+    if (event("m;" + std::to_string(x) + ";" + std::to_string(y)))
+    {
+      state.INSIDE = true;
+      state.X = x;
+      state.Y = y;
+    }
+  }
+  else if (inside == false && state.INSIDE)
+  {
+    if (event("x"))
+    {
+      state.INSIDE = false;
+    }
+  }
+
+  // The buttons: left, right, middle (ImGui's numbers, and the app's).
+  for (int button = 0; button < 3; button++)
+  {
+    const int bit = 1 << button;
+    if ((state.BUTTONS & bit) == 0)
+    {
+      if (Hovered && ImGui::IsMouseClicked(button) && (button != 0 || state.SUPPRESSED == false))
+      {
+        if (event("d;" + std::to_string(button) + ";" + std::to_string(x) + ";" + std::to_string(y)))
+        {
+          state.BUTTONS |= bit;
+        }
+      }
+    }
+    else if (ImGui::IsMouseDown(button) == false)
+    {
+      event("u;" + std::to_string(button) + ";" + std::to_string(x) + ";" + std::to_string(y));
+      state.BUTTONS &= ~bit;
+    }
+  }
+
+  // The wheel, in hundredths of a notch.
+  if (Hovered && (io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f))
+  {
+    event("w;" + std::to_string((int)std::lround(io.MouseWheelH * 100.0f)) + ";" + std::to_string((int)std::lround(io.MouseWheel * 100.0f)));
+  }
+}
+
 void TERMINAL_SCREEN::set_menu_file(const std::string &Path)
 {
   MENU_CONFIG.set_file(Path);
@@ -807,7 +1078,7 @@ void TERMINAL_SCREEN::add_action(const std::string &Key, const std::string &Labe
 
 std::vector<RADIAL_ACTION_INFO> TERMINAL_SCREEN::action_infos() const
 {
-  std::vector<RADIAL_ACTION_INFO> infos = {{"copy", "Copy"}, {"paste", "Paste"}};
+  std::vector<RADIAL_ACTION_INFO> infos = {{"copy", "Copy"}, {"paste", "Paste"}, {"leave", "Leave app"}};
   for (const MENU_ACTION &action : MENU_ACTIONS)
   {
     infos.push_back({action.KEY, action.LABEL});
@@ -825,6 +1096,10 @@ bool TERMINAL_SCREEN::action_enabled(const std::string &Key, TERMINAL &Term) con
   {
     const char *clipboard = ImGui::GetClipboardText();
     return clipboard != nullptr && clipboard[0] != '\0';
+  }
+  if (Key == "leave")
+  {
+    return Term.imgui_layer().active();               // (an ImGui app is showing: let go of it)
   }
   for (const MENU_ACTION &action : MENU_ACTIONS)
   {
@@ -849,6 +1124,10 @@ void TERMINAL_SCREEN::run_action(const std::string &Key, TERMINAL &Term)
   else if (Key == "paste")
   {
     paste_clipboard(Term);
+  }
+  else if (Key == "leave")
+  {
+    Term.imgui_layer().leave();
   }
   else
   {
@@ -927,6 +1206,15 @@ void TERMINAL_SCREEN::long_press(system_data &sdSysData, TERMINAL &Term, ImVec2 
   MENU_TARGETS.push_back({});
   std::vector<RADIAL_ITEM> items = menu_list(Term, MENU_CONFIG.ITEMS, {});
 
+  // While an ImGui app is showing there is always a way out, whatever the user's menu holds (just before the "+").
+  if (Term.imgui_layer().active())
+  {
+    RADIAL_ITEM leave;
+    leave.LABEL = "Leave app";
+    leave.ID = menu_target(MENU_TARGET::DO::LEAVE, {});
+    items.insert(items.end() - 1, std::move(leave));
+  }
+
   const ImVec2 corner = ImGui::GetWindowPos();
   const ImVec2 size = ImGui::GetWindowSize();
   MENU.WIDTH = sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON.x;        // (so it scales with the program's buttons)
@@ -948,6 +1236,9 @@ void TERMINAL_SCREEN::run_menu_item(system_data &sdSysData, TERMINAL &Term, cons
       break;
     case MENU_TARGET::DO::EDIT:
       MENU_EDITOR.edit_menu();
+      break;
+    case MENU_TARGET::DO::LEAVE:
+      Term.imgui_layer().leave();
       break;
     case MENU_TARGET::DO::RUN:
     {
@@ -1190,6 +1481,7 @@ void TERMINAL_SCREEN::close_console(system_data &sdSysData, int Pos)
 
   std::unique_ptr<TERMINAL> gone = std::move(sdSysData.TERMINAL_THREADS[Pos]);
   sdSysData.TERMINAL_THREADS.erase(sdSysData.TERMINAL_THREADS.begin() + Pos);
+  layer_release(*gone);                              // (an ImGui app in it is let go of, and its textures)
 
   const int count = (int)sdSysData.TERMINAL_THREADS.size();
   if (Pos < selected)
@@ -1486,6 +1778,13 @@ void TERMINAL_SCREEN::pointer_terminal(system_data &sdSysData, TERMINAL *Term, b
   if (MENU.sticky())
   {
     menu_terminal(sdSysData, Term, Active && ImGui::IsMouseDown(ImGuiMouseButton_Left), Active);
+    return;
+  }
+
+  // An ImGui app is showing: the pointer goes to it (a swipe and a long press excepted).
+  if (Term != nullptr && SLIDING == false && Term->imgui_layer().active())
+  {
+    layer_pointer(sdSysData, *Term, Hovered, Active);
     return;
   }
 

@@ -296,6 +296,48 @@ int main()
       terminal_screen.set_menu_file(std::string(home) + "/.config/imterm/radial_menu.json");
     }
   }
+
+  // The textures of an ImGui app running in a console (imgui_layer.h): plain OpenGL, made and changed between frames, the old binding put back.
+  {
+    LAYER_TEXTURES textures;
+    textures.CREATE = [](int Width, int Height) -> uint64_t
+    {
+      GLint last = 0;
+      glGetIntegerv(GL_TEXTURE_BINDING_2D, &last);
+      GLuint name = 0;
+      glGenTextures(1, &name);
+      if (name == 0)
+      {
+        return 0;
+      }
+      glBindTexture(GL_TEXTURE_2D, name);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      const std::vector<unsigned char> empty((size_t)Width * (size_t)Height * 4, 0);
+      glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, Width, Height, 0, GL_RGBA, GL_UNSIGNED_BYTE, empty.data());
+      glBindTexture(GL_TEXTURE_2D, (GLuint)last);
+      return (uint64_t)name;
+    };
+    textures.UPDATE = [](uint64_t Handle, int X, int Y, int Width, int Height, const uint8_t *Pixels)
+    {
+      GLint last = 0;
+      glGetIntegerv(GL_TEXTURE_BINDING_2D, &last);
+      glBindTexture(GL_TEXTURE_2D, (GLuint)Handle);
+      glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+      glTexSubImage2D(GL_TEXTURE_2D, 0, X, Y, Width, Height, GL_RGBA, GL_UNSIGNED_BYTE, Pixels);
+      glBindTexture(GL_TEXTURE_2D, (GLuint)last);
+    };
+    textures.DESTROY = [](uint64_t Handle)
+    {
+      const GLuint name = (GLuint)Handle;
+      glDeleteTextures(1, &name);
+    };
+    terminal_screen.set_layer_textures(std::move(textures));
+  }
+
   bool window_fitted = false;
   const ImVec4 clear_color = ImVec4(0.0f, 0.0f, 0.0f, 1.0f);
 

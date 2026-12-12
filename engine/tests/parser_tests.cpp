@@ -24,6 +24,7 @@ struct Log : VtParserEvents {
     }
     void esc(std::string_view inter, char final) override { out << "esc[" << inter << "|" << final << "] "; }
     void osc(std::string_view s) override { out << "osc[" << s << "] "; }
+    void apc(std::string_view s) override { out << "apc[" << s << "] "; }
     void dcs(const Params& p, char marker, std::string_view inter, char final, std::string_view data) override {
         out << "dcs[";
         if (marker) out << marker;
@@ -143,7 +144,13 @@ int main() {
     CHECK_EQ(run("\x1b]0;x\x1b" "[Ay"), std::string("csi[||A] p121 "));            // an ESC that is not ST abandons the string
     CHECK_EQ(run("\x1b]0;x\x18" "y"), std::string("p121 "));                       // CAN too
     CHECK_EQ(run("\x1bP1;2|data\x1b\\" "z"), std::string("p122 "));                // a DCS string is skipped to its end
-    CHECK_EQ(run("\x1b_apc\x1b\\" "z"), std::string("p122 "));
+    CHECK_EQ(run("\x1b_apc\x1b\\" "z"), std::string("apc[apc] p122 "));                  // imterm: an APC is passed on (it was skipped), when short
+    CHECK_EQ(run("\x1b_I?\x1b\\"), std::string("apc[I?] "));
+    CHECK_EQ(run("\x1b_\x1b\\"), std::string("apc[] "));
+    CHECK_EQ(run("\x1b_" + std::string(64, 'a') + "\x1b\\"), std::string("apc[" + std::string(64, 'a') + "] "));   // exactly the limit
+    CHECK_EQ(run("\x1b_" + std::string(65, 'a') + "\x1b\\" "z"), std::string("p122 "));                // one more: dropped
+    CHECK_EQ(run("\x1b_Ia\x18" "y"), std::string("p121 "));                                           // CAN abandons it
+    CHECK_EQ(run("\x1b_Ia\x1b[A"), std::string("csi[||A] "));                                         // an ESC that is not ST starts something else
     CHECK_EQ(run("\x1b^pm\x07" "z"), std::string(""));                            // BEL does not end these: z is inside the string
     CHECK_EQ(run("\x1b^pm\x07" "z\x1b\\" "k"), std::string("p107 "));                 // ST does
     {   // a string longer than the limit is dropped, and what follows is fine
@@ -196,6 +203,15 @@ int main() {
     CHECK_EQ(run("\x1bP1pP[0,0]\x1b\\" "\x1b[2;3H"), std::string("dcs[1||p|P[0,0]] csi[2;3||H] "));
     CHECK_EQ(run_limited("\x1bP1p" + std::string(10, 'V') + "\x1b\\" "k", 10), std::string("dcs[1||p|VVVVVVVVVV] p107 "));    // exactly the limit
     CHECK_EQ(run_limited("\x1bP1p" + std::string(11, 'V') + "\x1b\\" "k", 10), std::string("p107 "));                          // one over: dropped
+    // ---- imterm: the ImGui layer (ESC P type i data ST): passed on like ReGIS; a marker or an intermediate byte makes it another string
+    CHECK_EQ(run("\x1bP2iAbC+/=\x1b\\" "z"), std::string("dcs[2||i|AbC+/=] p122 "));
+    CHECK_EQ(run("\x1bPi\x1b\\"), std::string("dcs[||i|] "));
+    CHECK_EQ(run("\x1bP?2iAb\x1b\\" "z"), std::string("p122 "));
+    CHECK_EQ(run("\x1bP2$iAb\x1b\\" "z"), std::string("p122 "));
+    CHECK_EQ(run("\x1bP2iAb\x18" "y"), std::string("p121 "));                                // CAN abandons it
+    CHECK_EQ(run("\x1bP1iAB\x1b\\" "\x1bP5i\x1b\\" "\x1bPqx\x1b\\"), std::string("dcs[1||i|AB] dcs[5||i|] dcs[||q|x] "));
+    CHECK_EQ(run_limited("\x1bP2i" + std::string(10, 'A') + "\x1b\\" "k", 10), std::string("dcs[2||i|AAAAAAAAAA] p107 "));    // exactly the limit
+    CHECK_EQ(run_limited("\x1bP2i" + std::string(11, 'A') + "\x1b\\" "k", 10), std::string("p107 "));                        // one more: dropped
     CHECK_EQ(run("\x1bPq~\x07" "y\x1b\\"), std::string("dcs[||q|~\x07y] "));            // BEL does not end a DCS: it is data
     CHECK_EQ(run("\x1bPq\x1b\\\x1bPq\x1b\\"), std::string("dcs[||q|] dcs[||q|] "));
     CHECK_EQ(run("\x1bPq~\x1bPq?\x1b\\"), std::string("dcs[||q|?] "));                 // a new DCS starts over (the old one is dropped)

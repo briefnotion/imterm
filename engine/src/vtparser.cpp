@@ -1,4 +1,5 @@
 #include "vtparser.h"
+#include <algorithm>
 
 namespace vtmux {
 
@@ -53,10 +54,10 @@ void VtParser::dispatch_csi(char final, VtParserEvents& ev) {
 }
 
 void VtParser::dcs_final(uint8_t b) {
-    if ((b == 'q' || b == 'p') && marker_ == 0 && intermediates_.empty()) {
+    if ((b == 'q' || b == 'p' || b == 'i') && marker_ == 0 && intermediates_.empty()) {     // imterm: 'i', the ImGui layer
         finish_params();
         dcs_final_ = (char)b;
-        state_ = State::DcsString;                               // Sixel or ReGIS: its data is collected
+        state_ = State::DcsString;                               // Sixel, ReGIS or the ImGui layer: its data is collected
     } else {
         state_ = State::StringIgnore;                            // any other device control string: skipped to its end
     }
@@ -65,6 +66,7 @@ void VtParser::dcs_final(uint8_t b) {
 void VtParser::finish_string(VtParserEvents& ev) {
     if (state_ == State::OscString && !string_too_long_) ev.osc(string_);
     if (state_ == State::DcsString && !string_too_long_) ev.dcs(params_, marker_, intermediates_, dcs_final_, string_);
+    if (state_ == State::ApcString && !string_too_long_) ev.apc(string_);                     // imterm
     if (string_.capacity() > (1u << 20)) std::string().swap(string_);        // (a big picture's data does not stay allocated)
     string_.clear();
     string_too_long_ = false;
@@ -95,7 +97,7 @@ void VtParser::ground(uint8_t b, VtParserEvents& ev) {
 
 void VtParser::byte(uint8_t b, VtParserEvents& ev) {
     // Strings first: their own rules for BEL and ESC.
-    if (state_ == State::OscString || state_ == State::StringIgnore || state_ == State::DcsString) {
+    if (state_ == State::OscString || state_ == State::StringIgnore || state_ == State::DcsString || state_ == State::ApcString) {
         if (esc_in_string_) {
             esc_in_string_ = false;
             if (b == '\\') { finish_string(ev); return; }        // ESC \ : the end
@@ -110,7 +112,13 @@ void VtParser::byte(uint8_t b, VtParserEvents& ev) {
         if (b == 0x07 && state_ == State::OscString) { finish_string(ev); return; }     // BEL ends an OSC
         if (b == 0x18 || b == 0x1A) { string_.clear(); string_too_long_ = false; state_ = State::Ground; return; }   // CAN, SUB
         if (state_ == State::DcsString) {
-            if (string_.size() < max_dcs_string_) string_ += (char)b; else string_too_long_ = true;
+            // imterm: the ImGui layer's strings have a limit of their own (smaller: a frame is not a picture)
+            const size_t limit = dcs_final_ == 'i' ? std::min(max_dcs_string_, MAX_LAYER_STRING) : max_dcs_string_;
+            if (string_.size() < limit) string_ += (char)b; else string_too_long_ = true;
+            return;
+        }
+        if (state_ == State::ApcString) {                         // imterm: only a short one is kept (the questions of the ImGui layer)
+            if (string_.size() < MAX_APC_STRING) string_ += (char)b; else string_too_long_ = true;
             return;
         }
         if (state_ == State::OscString) {
@@ -154,7 +162,8 @@ void VtParser::byte(uint8_t b, VtParserEvents& ev) {
             if (b == '[') { clear_sequence(); state_ = State::CsiEntry; }
             else if (b == ']') { string_.clear(); string_too_long_ = false; state_ = State::OscString; }
             else if (b == 'P') { string_.clear(); string_too_long_ = false; state_ = State::DcsEntry; }   // DCS: Sixel is collected
-            else if (b == 'X' || b == '^' || b == '_') { string_.clear(); state_ = State::StringIgnore; }              // SOS, PM, APC
+            else if (b == '_') { string_.clear(); string_too_long_ = false; state_ = State::ApcString; }     // imterm: APC is read, a short one
+            else if (b == 'X' || b == '^') { string_.clear(); state_ = State::StringIgnore; }              // SOS, PM
             else if (b >= 0x20 && b <= 0x2F) { intermediates_ += (char)b; state_ = State::EscapeIntermediate; }
             else if (b >= 0x30 && b <= 0x7E) { ev.esc(intermediates_, (char)b); state_ = State::Ground; }
             return;
@@ -211,6 +220,7 @@ void VtParser::byte(uint8_t b, VtParserEvents& ev) {
         case State::OscString:
         case State::StringIgnore:
         case State::DcsString:
+        case State::ApcString:
             return;                                                               // handled above
     }
 }

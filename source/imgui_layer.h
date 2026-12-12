@@ -1,0 +1,145 @@
+// The ImGui layer, the host's half (see imterm_remote/imterm_wire.h for the format and what the app's half is).
+//
+//  An app running in a console sends what its ImGui would draw, as strings the terminal engine passes on (ESC P type i data ST).  This
+//  holds what came of them: the latest frame, the textures it needs, and whether an app is showing.  No ImGui here, nothing of the screen's:
+//  the widget reads the frame and draws it.
+//
+//  Threads:  push() is called by the terminal's reader thread from inside the engine, with the screen locked: it copies the string and
+//  returns, no work.  process() and tick() are the reader thread's too, outside that lock: they decode and check.  Everything else is the
+//  drawing thread's, which only takes the finished frame (a pointer) and the texture work waiting; it never waits for the decoding.
+//
+//  What an app asks is checked before any of it is used (counts, indices, sizes, textures): a frame that is wrong is dropped, and so is an
+//  app that sends nothing but those.
+#ifndef IMGUI_LAYER_H
+#define IMGUI_LAYER_H
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <sys/types.h>
+#include <unordered_map>
+#include <vector>
+
+#include "imterm_wire.h"
+
+class IMGUI_LAYER
+{
+  public:
+
+  // Work for the drawing thread: textures (they are made where the graphics are, which is not here).
+  struct TEXTURE_OP
+  {
+    enum class KIND_OF { CREATE, UPDATE, FREE };
+    KIND_OF KIND = KIND_OF::CREATE;
+    uint32_t ID = 0;
+    int W = 0;                      // CREATE: the size of the texture.  UPDATE: the size of the rectangle.
+    int H = 0;
+    int X = 0;                      // UPDATE
+    int Y = 0;
+    std::vector<uint8_t> PIXELS;    // UPDATE: RGBA, W x H
+  };
+
+  // How long an app may be silent before it is taken for gone, and how many wrong frames in a row it may send.
+  static constexpr std::chrono::milliseconds SILENCE {5000};
+  static constexpr int MAX_REJECTED_IN_A_ROW = 10;
+  static constexpr size_t MAX_PENDING_BYTES = 64u << 20;     // strings and texture work waiting to be taken
+
+  // ----- The reader thread's
+
+  // A string came from the engine.  Copies it; never works.
+  void push(int Type, std::string_view Base64);
+
+  // Decode and check what has come.  Shell: the process of the console's shell (a program that says it runs here is checked against it).
+  // What it gives back is for the app, to be written to the terminal (a request to send everything again, for an app that is not shown).
+  std::string process(pid_t Shell);
+
+  // Is the app still there?  (Called now and then, whether or not anything came.)
+  void tick(std::chrono::steady_clock::time_point Now);
+
+  // ----- The drawing thread's, and anyone's
+
+  bool active() const { return ACTIVE.load(); }
+
+  // The newest frame (nullptr: none).  The frame is not changed once it is published.
+  std::shared_ptr<const imterm_wire::FRAME> frame() const;
+
+  // The texture work waiting, in order.  Apply all of it before drawing the frame.
+  std::vector<TEXTURE_OP> take_texture_ops();
+
+  // What the app said in its hello: whether it takes vertical drags itself.
+  bool claims_vertical() const { return CLAIMS_VERTICAL.load(); }
+
+  // The user's way out: the app is let go of (what it sends is ignored until it says hello again).
+  void leave();
+
+  // The handles the host made for the textures (what the drawing thread asked for), by the app's id.  The drawing thread's alone.
+  std::unordered_map<uint32_t, uint64_t> HANDLES;
+
+  // Counts the apps that said hello: a new one has to be told how big its window is.
+  std::atomic<uint32_t> GENERATION {0};
+
+  // What the drawing thread knows of the pointer and the size, for the events it sends to the app.  The drawing thread's alone.
+  struct POINTER_STATE
+  {
+    int BUTTONS = 0;                // the buttons the app was told are down (bits: 1 left, 2 right, 4 middle)
+    bool SUPPRESSED = false;        // the left button went to a swipe or the menu: the app hears no more of this press
+    bool INSIDE = false;            // the app was told where the pointer is
+    int X = -1;
+    int Y = -1;
+    uint32_t TOLD_GENERATION = 0;   // the size the app was last told, and for which app
+    int TOLD_W = 0;
+    int TOLD_H = 0;
+    int TOLD_CELL_W = 0;
+    int TOLD_CELL_H = 0;
+  };
+  POINTER_STATE POINTER;
+
+  // How many frames were taken and how many dropped, for tests and the curious.
+  std::atomic<uint64_t> FRAMES_SHOWN {0};
+  std::atomic<uint64_t> FRAMES_DROPPED {0};
+
+  private:
+
+  struct ENTRY
+  {
+    int TYPE = 0;
+    std::string DATA;
+  };
+
+  std::mutex PENDING_MUTEX;
+  std::deque<ENTRY> PENDING;
+  size_t PENDING_BYTES = 0;
+
+  mutable std::mutex STATE_MUTEX;     // the frame, the texture work, what is alive
+  std::shared_ptr<const imterm_wire::FRAME> LATEST;
+  std::vector<TEXTURE_OP> OPS;
+  size_t OPS_BYTES = 0;
+  std::map<uint32_t, std::pair<uint32_t, uint32_t>> LIVE;     // texture id: its size
+  size_t LIVE_BYTES = 0;
+
+  std::atomic<bool> ACTIVE {false};
+  std::atomic<bool> CLAIMS_VERTICAL {false};
+  std::atomic<bool> IGNORING {false};                         // the user let go of the app: nothing it sends counts until a hello
+  std::chrono::steady_clock::time_point LAST_HEARD = std::chrono::steady_clock::now();
+  std::atomic<pid_t> APP_PID {-1};                            // the app, when it runs on this machine and in this console
+  std::atomic<int> REJECTED {0};
+  std::string REPLY;                                          // for the app (the reader thread's)
+  std::chrono::steady_clock::time_point LAST_ASKED = std::chrono::steady_clock::now() - std::chrono::seconds(10);
+
+  void handle(const ENTRY &Entry, pid_t Shell);
+  bool handle_frame(const std::vector<uint8_t> &Bytes);
+  bool handle_texture(const std::vector<uint8_t> &Bytes);
+  void handle_texture_free(const std::vector<uint8_t> &Bytes);
+  void handle_hello(const std::vector<uint8_t> &Bytes, pid_t Shell);
+  void end_locked();                                          // call with STATE_MUTEX held
+  void end();
+  void rejected();
+};
+
+#endif

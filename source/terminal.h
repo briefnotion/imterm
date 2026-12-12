@@ -24,6 +24,7 @@
 
 #include "../engine/src/emulator.h"
 #include "regis_plot.h"
+#include "imgui_layer.h"
 
 using namespace std;
 
@@ -81,6 +82,7 @@ class TERMINAL : private vtmux::EmulatorListener
   std::atomic<int> SCREEN_WANTED {0};  // How many are waiting in lock_screen().  The reader thread lets them go first.
 
   vtmux::Emulator EMU;                // The screen.  Protected by BUF_MUTEX.
+  IMGUI_LAYER LAYER;                  // What an ImGui app in the console sent.
 
   // The scrollback view: how many lines back from the live screen the widget is showing (0: the live screen).  Atomic so that typing
   //  (which snaps back to the live screen) needs no lock.  The reader thread keeps it on the same lines while the program prints.
@@ -109,6 +111,9 @@ class TERMINAL : private vtmux::EmulatorListener
 
   // vtmux::EmulatorListener: what the ReGIS drawing needs to hear.  Called inside feed(), with BUF_MUTEX held.
   void regis(int Mode, std::string_view Data) override;
+  void layer(int Type, std::string_view Data) override;
+  void layer_query() override;                                     // an app asks if it is in imterm: the answer goes to it after this feed
+  std::string LAYER_REPLY;                                         // (the answer, until the reader thread writes it.  BUF_MUTEX.)            // an ImGui app's string: copied, and decoded later (see IMGUI_LAYER)
   void cells_wiped(int Row, int From, int To) override;
   void screen_cleared() override;
   void screen_reset() override;
@@ -123,6 +128,9 @@ class TERMINAL : private vtmux::EmulatorListener
   std::mutex BUF_MUTEX;               // Protects the screen and PLOT while the reader thread and the widget both use them.
 
   REGIS_PLOT PLOT;                    // The ReGIS shapes drawn so far.  Protected by BUF_MUTEX.
+
+  // An ImGui app running in this console (its own locks: not BUF_MUTEX).
+  IMGUI_LAYER &imgui_layer() { return LAYER; }
 
   std::atomic<bool> SHELL_EXITED {false};
 
@@ -143,6 +151,8 @@ class TERMINAL : private vtmux::EmulatorListener
   //  that sleeps while nothing happens uses it to wake up.  nullptr: nobody is told.  (Setting it waits for a call in progress.)
   void set_on_output(std::function<void()> Callback);
   void send_command(const std::string& Characters);   // Keys typed, to the shell.
+  // An event for an ImGui app (mouse, size: see imterm_remote): a single write that is never waited for.  False if it did not go.
+  bool send_event(const std::string& Data);
   // Pasted text, to the shell: line ends become Enter, control characters are left out, and it is marked as a paste if the program
   //  asked for that (mode 2004).  Do not hold BUF_MUTEX.
   void paste(const std::string& Text);

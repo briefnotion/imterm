@@ -42,7 +42,9 @@ public:
     virtual void csi(const Params& params, char marker, std::string_view intermediates, char final) = 0;
     virtual void esc(std::string_view intermediates, char final) = 0;     // ESC (B, ESC 7, ESC M, ESC # 8 ...
     virtual void osc(std::string_view text) = 0;                 // ESC ] text BEL (or ESC \), for example "0;a title"
-    // ESC P params final data ESC \ : a device control string with data. Only Sixel graphics (final 'q') and ReGIS (final 'p'), with no
+    virtual void apc(std::string_view text) { (void)text; }      // imterm: ESC _ text ESC \ , up to MAX_APC_STRING bytes (a longer one is not passed on)
+    // ESC P params final data ESC \ : a device control string with data. Only Sixel graphics (final 'q'), ReGIS (final 'p') and, in imterm,
+    // the ImGui layer (final 'i'), with no
     // marker and no intermediate byte, are passed on, with the data after the final byte; every other device control string is skipped to
     // its end, as it always was. Not called for a string that was cancelled (CAN, SUB, or an ESC that did not start ST) or that was
     // longer than the limit.
@@ -65,6 +67,8 @@ public:
     static constexpr size_t MAX_STRING = 4096;
     static constexpr size_t MAX_CLIPBOARD_STRING = 1 << 20;     // the limit for an OSC 52 (clipboard) string: 1 MiB
     static constexpr size_t MAX_SIXEL_STRING = 32u << 20;       // the limit for the data of a Sixel picture or a ReGIS string: 32 MiB (the rest is dropped, and so is the picture)
+    static constexpr size_t MAX_APC_STRING = 64;                // imterm: the limit for an APC string (longer ones are dropped)
+    static constexpr size_t MAX_LAYER_STRING = 8u << 20;        // imterm: the limit for the data of an ImGui layer string (ESC P type i data ST): 8 MiB
     // The limit for the data of a device control string (Sixel, ReGIS); a different one is for tests.
     void set_max_dcs_string(size_t bytes) { max_dcs_string_ = bytes; }
     static constexpr size_t MAX_PARAMS = 32;
@@ -73,7 +77,8 @@ private:
     enum class State {
         Ground, Escape, EscapeIntermediate, CsiEntry, CsiParam, CsiIntermediate, CsiIgnore,
         DcsEntry, DcsParam, DcsIntermediate, DcsString,      // ESC P: its parameters, then (for Sixel) its data
-        OscString, StringIgnore,         // OSC, and the DCS / SOS / PM / APC strings which are skipped to their end
+        OscString, StringIgnore,         // OSC, and the DCS / SOS / PM strings which are skipped to their end
+        ApcString,                       // imterm: APC, kept if short (ESC _ text ESC \\)
     };
 
     void byte(uint8_t b, VtParserEvents& ev);
