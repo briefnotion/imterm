@@ -3,3 +3,5 @@ build/*
 !build/install
 .vscode/
 *.o
+tools/imgui_demo
+tools/imterm_layer_send
