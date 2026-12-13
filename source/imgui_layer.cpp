@@ -4,7 +4,10 @@
 #include <cmath>
 #include <csignal>
 #include <cstring>
+#ifndef _WIN32
+#include <signal.h>
 #include <unistd.h>
+#endif
 
 using namespace imterm_wire;
 
@@ -194,6 +197,7 @@ void IMGUI_LAYER::handle_hello(const std::vector<uint8_t> &Bytes, pid_t Shell)
   // An app that says it runs here is believed only if there is such a process in the shell's own session (a pid that came over ssh
   //  means something else, or nothing, on this machine).
   APP_PID = -1;
+#ifndef _WIN32       // (On Windows an app is always taken to be elsewhere: it is known by what it sends, and by the silence timeout.)
   if ((flags & FLAG_LOCAL) != 0 && pid > 0 && pid <= 0x7FFFFFFF && Shell > 0)
   {
     const pid_t app = (pid_t)pid;
@@ -203,6 +207,10 @@ void IMGUI_LAYER::handle_hello(const std::vector<uint8_t> &Bytes, pid_t Shell)
       APP_PID = app;
     }
   }
+#else
+  (void)pid;
+  (void)Shell;
+#endif
 }
 
 bool IMGUI_LAYER::handle_frame(const std::vector<uint8_t> &Bytes)
@@ -492,12 +500,14 @@ void IMGUI_LAYER::tick(std::chrono::steady_clock::time_point Now)
   {
     return;
   }
+#ifndef _WIN32
   const pid_t app = APP_PID.load();
   if (app > 0 && ::kill(app, 0) != 0 && errno == ESRCH)
   {
     end();                                      // the app that said it runs here is gone
     return;
   }
+#endif
   if (Now - LAST_HEARD > SILENCE)
   {
     end();                                      // it has said nothing for too long

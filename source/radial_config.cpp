@@ -7,8 +7,14 @@
 #include <filesystem>
 #include <utility>
 
+#ifdef _WIN32
+#include <io.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#else
 #include <fcntl.h>
 #include <unistd.h>
+#endif
 
 namespace
 {
@@ -522,6 +528,33 @@ bool RADIAL_CONFIG::save()
 
   const std::string temporary = FILE_NAME + ".tmp";
   const std::string text = to_json();
+#ifdef _WIN32
+  // (Windows: the file is written whole and flushed to the disk, then moved over the old one; std::filesystem::rename replaces it.)
+  bool good = false;
+  {
+    FILE *out = std::fopen(temporary.c_str(), "wb");
+    if (out == nullptr)
+    {
+      ERROR = "cannot write " + temporary;
+      return false;
+    }
+    good = std::fwrite(text.data(), 1, text.size(), out) == text.size();
+    good = good && std::fflush(out) == 0 && _commit(_fileno(out)) == 0;
+    good = (std::fclose(out) == 0) && good;
+  }
+  std::error_code moved;
+  if (good)
+  {
+    std::filesystem::rename(temporary, FILE_NAME, moved);
+  }
+  if (good == false || moved)
+  {
+    std::remove(temporary.c_str());
+    ERROR = "cannot save " + FILE_NAME;
+    return false;
+  }
+  return true;
+#else
   const int fd = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
   if (fd < 0)
   {
@@ -549,6 +582,7 @@ bool RADIAL_CONFIG::save()
     return false;
   }
   return true;
+#endif
 }
 
 std::vector<MENU_ENTRY>* RADIAL_CONFIG::list_of(const std::vector<int> &Path)

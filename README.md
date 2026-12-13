@@ -165,6 +165,25 @@ a fixed load when comparing CPU use.  The figures are how fast the terminal read
 `build/m` does this: `cmake -S source -B build && cmake --build build -j`.  Dear ImGui is the submodule `third_party/imgui` (pinned);
 to build against another copy: `cmake -S source -B build -DIMGUI_DIR=/path/to/imgui` (1.92 or newer; the code also builds with older ones).
 
+## Windows (in progress, branch `windows-port`)
+
+Windows 10 version 1809 or later, Visual Studio 2019 or later with "Desktop development with C++" (it brings CMake and Ninja), and `git`.
+From a normal prompt:
+
+    git clone --recursive https://github.com/briefnotion/imterm.git
+    cd imterm\build
+    .\m.bat
+    .\imterm.exe
+
+`m.bat` finds Visual Studio itself and has cmake fetch GLFW (3.4) unless one is installed.  Each console is a Windows pseudo console (ConPTY)
+running your shell (`%SHELL%` if it names a program, else PowerShell, else cmd), taken from vtmux's Windows code (`source/terminal_win.inc`).
+The built-in pseudo console drops the ImGui layer's strings, Sixel and ReGIS (`tools/conpty_probe.cpp` shows it); Windows Terminal's
+`OpenConsole.exe` passes them both ways, so imterm uses one when it finds it: `IMTERM_OPENCONSOLE` (a path, or `system` to use the built-in
+one), beside `imterm.exe`, `%LOCALAPPDATA%\imterm\openconsole`, the copy vtmux keeps in `%LOCALAPPDATA%\vtmux\openconsole`, or (a copy of) the
+one beside the Windows Terminal it runs in.  Fonts are Consolas, Segoe UI Symbol and MS Gothic (from Windows); the radial menu's file is
+`%APPDATA%\imterm\radial_menu.json`.  An ImGui app run on a Linux machine through `ssh.exe` in a console is meant to be drawn by imterm.
+Not yet tried on Windows: everything above except that the pseudo console passes the strings.
+
 ## Tests (no window needed)
 
     build/m test                  # build, then the next line

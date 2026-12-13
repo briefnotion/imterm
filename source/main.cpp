@@ -30,6 +30,11 @@
 #include "screen4.h"
 #include "screen4_helper.h"
 #include "widgets_terminal.h"
+#include "font_files.h"
+
+#ifndef GL_CLAMP_TO_EDGE
+#define GL_CLAMP_TO_EDGE 0x812F       // (OpenGL 1.2: Windows' gl.h is 1.1)
+#endif
 
 static const float CONSOLE_FONT_SIZE = 18.0f;
 
@@ -98,7 +103,7 @@ static const std::vector<char>& cjk_font_data()
   if (!tried)
   {
     tried = true;
-    std::ifstream file("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", std::ios::binary);
+    std::ifstream file(font_file_path(FONT_FILE::CJK), std::ios::binary);
     if (file)
     {
       data.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
@@ -125,10 +130,10 @@ static void merge_console_fallbacks(ImGuiIO &io, ImFont *Console, float Size)
   config.GlyphMinAdvanceX = mono_width;
   config.GlyphMaxAdvanceX = mono_width;
 
-  const char *noto_path = "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf";
+  const std::string noto_path = font_file_path(FONT_FILE::SYMBOLS);
   if (std::filesystem::exists(noto_path))
   {
-    io.Fonts->AddFontFromFileTTF(noto_path, Size, &config, glyph_ranges);
+    io.Fonts->AddFontFromFileTTF(noto_path.c_str(), Size, &config, glyph_ranges);
   }
 
   const std::vector<char> &cjk = cjk_font_data();
@@ -169,11 +174,11 @@ static ImFont* load_console_font(ImGuiIO &io, float size)
   ImFontConfig config;
   config.MergeMode = false;
 
-  ImFont *console = io.Fonts->AddFontFromFileTTF("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+  ImFont *console = io.Fonts->AddFontFromFileTTF(font_file_path(FONT_FILE::MONO).c_str(),
                                                   size, &config, glyph_ranges);
   if (console == nullptr)
   {
-    fprintf(stderr, "[Warning] DejaVuSansMono not found.  Using the ImGui default font.\n");
+    fprintf(stderr, "[Warning] %s not found.  Using the ImGui default font.\n", font_file_path(FONT_FILE::MONO).c_str());
     return io.Fonts->AddFontDefault();
   }
 
@@ -188,7 +193,7 @@ int main()
 
   glfwSetErrorCallback(glfw_error_callback);
 
-#if defined(GLFW_PLATFORM_X11)
+#if defined(GLFW_PLATFORM_X11) && !defined(_WIN32)
   // GLFW 3.4 on Wayland crashes in glfwTerminate (wl_display_disconnect) on this desktop,
   //  so use X11 (XWayland).  IMTERM_PLATFORM=wayland (or auto) picks GLFW's own choice.
   {
@@ -243,11 +248,11 @@ int main()
   ImGui_ImplOpenGL3_Init(glsl_version);
 
   // The default font is the first added (used by the buttons), then the console font.
-  io.Fonts->AddFontFromFileTTF("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", 18.0f);
+  io.Fonts->AddFontFromFileTTF(font_file_path(FONT_FILE::MONO_BOLD).c_str(), 18.0f);
   sdSysData.PANEL_CONTROL.FONT_CONSOLE = load_console_font(io, CONSOLE_FONT_SIZE);
-  sdSysData.PANEL_CONTROL.FONT_CONSOLE_BOLD = load_console_variant(io, "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", CONSOLE_FONT_SIZE);
-  sdSysData.PANEL_CONTROL.FONT_CONSOLE_ITALIC = load_console_variant(io, "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Oblique.ttf", CONSOLE_FONT_SIZE);
-  sdSysData.PANEL_CONTROL.FONT_CONSOLE_BOLD_ITALIC = load_console_variant(io, "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-BoldOblique.ttf", CONSOLE_FONT_SIZE);
+  sdSysData.PANEL_CONTROL.FONT_CONSOLE_BOLD = load_console_variant(io, font_file_path(FONT_FILE::MONO_BOLD).c_str(), CONSOLE_FONT_SIZE);
+  sdSysData.PANEL_CONTROL.FONT_CONSOLE_ITALIC = load_console_variant(io, font_file_path(FONT_FILE::MONO_ITALIC).c_str(), CONSOLE_FONT_SIZE);
+  sdSysData.PANEL_CONTROL.FONT_CONSOLE_BOLD_ITALIC = load_console_variant(io, font_file_path(FONT_FILE::MONO_BOLD_ITALIC).c_str(), CONSOLE_FONT_SIZE);
 
   // Start the first shell.  New output, from any console, wakes the loop below.
   std::atomic<bool> new_output{false};
@@ -283,8 +288,16 @@ int main()
 
   TERMINAL_SCREEN terminal_screen;
 
-  // The radial menu's items are kept in $XDG_CONFIG_HOME/imterm/radial_menu.json (or ~/.config/imterm/radial_menu.json).
+  // The radial menu's items are kept in $XDG_CONFIG_HOME/imterm/radial_menu.json (or ~/.config/imterm/radial_menu.json); on Windows,
+  //  in %APPDATA%\imterm\radial_menu.json.
   {
+#ifdef _WIN32
+    const char *app_data = getenv("APPDATA");
+    if (app_data != nullptr && *app_data != '\0')
+    {
+      terminal_screen.set_menu_file(std::string(app_data) + "\\imterm\\radial_menu.json");
+    }
+#else
     const char *config = getenv("XDG_CONFIG_HOME");
     const char *home = getenv("HOME");
     if (config != nullptr && *config != '\0')
@@ -295,6 +308,7 @@ int main()
     {
       terminal_screen.set_menu_file(std::string(home) + "/.config/imterm/radial_menu.json");
     }
+#endif
   }
 
   // The textures of an ImGui app running in a console (imgui_layer.h): plain OpenGL, made and changed between frames, the old binding put back.

@@ -20,7 +20,8 @@
 #include <thread>
 #include <functional>
 #include <vector>
-#include <sys/types.h>
+
+#include "platform.h"
 
 #include "../engine/src/emulator.h"
 #include "regis_plot.h"
@@ -75,8 +76,6 @@ class TERMINAL : private vtmux::EmulatorListener
   std::mutex ON_OUTPUT_MUTEX;
   std::function<void()> ON_OUTPUT;
   void tell_output();
-  int MASTER_FD = -1;
-  int WAKE_FD[2] = {-1, -1};          // The reader thread waits on this too, so it can be told to stop.
   std::thread T;
   std::atomic<bool> STOPPING {false};
   std::atomic<int> SCREEN_WANTED {0};  // How many are waiting in lock_screen().  The reader thread lets them go first.
@@ -106,14 +105,35 @@ class TERMINAL : private vtmux::EmulatorListener
 
   void start_shell();
   void reader_thread();
-  void tell_size();                   // TIOCSWINSZ and the ReGIS grid.  Call with BUF_MUTEX held.
+  void tell_size();                   // The shell's window size (os_set_size) and the ReGIS grid.  Call with BUF_MUTEX held.
   void write_all(const char *Data, size_t Size);
+
+  // ---- The part that differs by system.  terminal_posix.inc (a pty: forkpty, poll) and terminal_win.inc (a Windows pseudo console).
+  //  The rest of terminal.cpp is the same on both.
+  enum class OS_WAIT { NOTHING, READABLE, STOP, FAILED };     // what os_wait found
+  enum class OS_READ { DATA, AGAIN, END };                    // what os_read got
+  void os_start(int Cols, int Rows, int Cell_W, int Cell_H);  // Run the shell.  Sets PID, or SHELL_EXITED if it could not.
+  void os_set_size(int Cols, int Rows, int Cell_W, int Cell_H);   // Tell the shell its window is this size.
+  void os_hang_up();                  // Destructor, first: wake the reader thread, and hang the shell up.
+  void os_release();                  // Destructor, last (the reader thread has ended): collect the shell, close what is open.
+  OS_WAIT os_wait(int Timeout_Ms);    // Reader thread: wait for output, or to be told to stop.
+  OS_READ os_read(char *Buffer, size_t Size, size_t &Got);    // Reader thread: take what has come.
+  bool os_shell_ended();              // Reader thread: has the shell ended?  (Only a look.)
+  void os_collect();                  // Reader thread, at its end: the shell ended by itself; collect how.
+  bool os_has_terminal() const;       // Is there a terminal to write to?
+#ifdef _WIN32
+  struct OS_DATA;                     // The pseudo console and its handles (terminal_win.inc).
+  OS_DATA *OS = nullptr;
+#else
+  int MASTER_FD = -1;
+  int WAKE_FD[2] = {-1, -1};          // The reader thread waits on this too, so it can be told to stop.
+#endif
 
   // vtmux::EmulatorListener: what the ReGIS drawing needs to hear.  Called inside feed(), with BUF_MUTEX held.
   void regis(int Mode, std::string_view Data) override;
-  void layer(int Type, std::string_view Data) override;
+  void layer(int Type, std::string_view Data) override;           // an ImGui app's string: copied, and decoded later (see IMGUI_LAYER)
   void layer_query() override;                                     // an app asks if it is in imterm: the answer goes to it after this feed
-  std::string LAYER_REPLY;                                         // (the answer, until the reader thread writes it.  BUF_MUTEX.)            // an ImGui app's string: copied, and decoded later (see IMGUI_LAYER)
+  std::string LAYER_REPLY;                                         // (the answer, until the reader thread writes it.  BUF_MUTEX.)
   void cells_wiped(int Row, int From, int To) override;
   void screen_cleared() override;
   void screen_reset() override;

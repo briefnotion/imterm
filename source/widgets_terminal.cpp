@@ -14,6 +14,7 @@
 
 #include "widgets_terminal.h"
 #include "regis_draw.h"
+#include "font_files.h"
 
 #include <cmath>
 #include <fstream>
@@ -60,7 +61,7 @@ void TERMINAL_SCREEN::load_fonts(system_data &sdSysData, float Size)
   // Half-width katakana (matrix screens), from Noto Sans CJK, made as wide as one cell.  Only those 63 characters.
   static const ImWchar katakana_ranges[] = { 0xFF61, 0xFF9F, 0 };
   static std::vector<char> katakana_font;       // (ImGui reads from it while it builds, and may again: it is kept.)
-  const char *katakana_path = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc";
+  const std::string katakana_path = font_file_path(FONT_FILE::CJK);
 
   if (std::filesystem::exists(katakana_path))
   {
@@ -97,9 +98,9 @@ void TERMINAL_SCREEN::load_fonts(system_data &sdSysData, float Size)
     return io.Fonts->AddFontFromFileTTF(Path, Size, nullptr, CONSOLE_VARIANT_RANGES);
   };
 
-  sdSysData.PANEL_CONTROL.FONT_CONSOLE_BOLD        = load("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf");
-  sdSysData.PANEL_CONTROL.FONT_CONSOLE_ITALIC      = load("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Oblique.ttf");
-  sdSysData.PANEL_CONTROL.FONT_CONSOLE_BOLD_ITALIC = load("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-BoldOblique.ttf");
+  sdSysData.PANEL_CONTROL.FONT_CONSOLE_BOLD        = load(font_file_path(FONT_FILE::MONO_BOLD).c_str());
+  sdSysData.PANEL_CONTROL.FONT_CONSOLE_ITALIC      = load(font_file_path(FONT_FILE::MONO_ITALIC).c_str());
+  sdSysData.PANEL_CONTROL.FONT_CONSOLE_BOLD_ITALIC = load(font_file_path(FONT_FILE::MONO_BOLD_ITALIC).c_str());
 
   io.Fonts->Build();
 }

@@ -14,11 +14,27 @@ endif()
 
 project(imterm)
 
-find_package(glfw3 REQUIRED)
+if(WIN32)
+  # GLFW: one installed (vcpkg, say) if cmake finds it, else GLFW 3.4 is fetched and built with imterm.
+  find_package(glfw3 QUIET)
+  if(NOT glfw3_FOUND)
+    include(FetchContent)
+    set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+    set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(glfw GIT_REPOSITORY https://github.com/glfw/glfw.git GIT_TAG 3.4 GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(glfw)
+  endif()
+else()
+  find_package(glfw3 REQUIRED)
+endif()
 find_package(OpenGL REQUIRED)
 
-find_library(PTHREAD_LIBRARIES NAMES pthread)
-find_library(UTIL_LIBRARIES NAMES util)       # forkpty
+if(NOT WIN32)
+  find_library(PTHREAD_LIBRARIES NAMES pthread)
+  find_library(UTIL_LIBRARIES NAMES util)       # forkpty
+endif()
 
 add_executable(imterm)
 
@@ -63,11 +79,23 @@ target_link_libraries(imterm PRIVATE
   ${CMAKE_DL_LIBS}
 )
 
+if(WIN32)
+  target_compile_definitions(imterm PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+
 # A load generator to run inside the terminal (./imterm_stress --help).  It stands on its own: nothing of imterm's, no libraries.
-add_executable(imterm_stress ../tools/imterm_stress.cpp)
+#  (Unix only: it uses termios.)
+if(NOT WIN32)
+  add_executable(imterm_stress ../tools/imterm_stress.cpp)
+endif()
 
 # Warnings are errors, with the flags rasfled2 uses for GCC (this code is to move there).  Clang gets the same set, not rasfled2's
 #  -Weverything, which would stop the build on style alone.
-set(IMTERM_WARNINGS -Wall -Wextra -Werror -Wno-volatile)
-target_compile_options(imterm PRIVATE ${IMTERM_WARNINGS})
-target_compile_options(imterm_stress PRIVATE ${IMTERM_WARNINGS})
+if(MSVC)
+  # Visual C++ (Windows): /utf-8 for the source, and /W3; not yet warnings as errors.
+  target_compile_options(imterm PRIVATE /utf-8 /W3 /EHsc)
+else()
+  set(IMTERM_WARNINGS -Wall -Wextra -Werror -Wno-volatile)
+  target_compile_options(imterm PRIVATE ${IMTERM_WARNINGS})
+  target_compile_options(imterm_stress PRIVATE ${IMTERM_WARNINGS})
+endif()

@@ -16,8 +16,10 @@
 #include <string>
 #include <vector>
 #include <mutex>
+#ifndef _WIN32
 #include <unistd.h>
 #include <pty.h>
+#endif
 #include <thread>
 #include <vector>
 #include <filesystem> // For std::filesystem::exists
