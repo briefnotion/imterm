@@ -34,7 +34,11 @@
 #include "font_files.h"
 
 #ifdef _WIN32
-// (After everything of ours: windows.h defines upper case names such as TEXT and ERROR that members of ours use.)
+// (After everything of ours: windows.h defines upper case names such as TEXT and ERROR that members of ours use.  GLFW has defined
+//  APIENTRY by now, in its own way.)
+#ifdef APIENTRY
+#undef APIENTRY
+#endif
 #include <windows.h>
 #include <shellapi.h>
 #endif
@@ -255,8 +259,8 @@ int main(int argc, char **argv)
     }
 #ifdef _WIN32
     // (A window program has no console to print to: it is said in a box.)
-    MessageBoxA(nullptr, (command_line.PROBLEM.empty() ? std::string() : "imterm: " + command_line.PROBLEM + "\n\n") + COMMAND_LINE::usage(),
-                "imterm", MB_OK | (command_line.PROBLEM.empty() ? MB_ICONINFORMATION : MB_ICONERROR));
+    const std::string said = (command_line.PROBLEM.empty() ? std::string() : "imterm: " + command_line.PROBLEM + "\n\n") + COMMAND_LINE::usage();
+    MessageBoxA(nullptr, said.c_str(), "imterm", MB_OK | (command_line.PROBLEM.empty() ? MB_ICONINFORMATION : MB_ICONERROR));
 #else
     fputs(COMMAND_LINE::usage(), command_line.PROBLEM.empty() ? stdout : stderr);
 #endif
