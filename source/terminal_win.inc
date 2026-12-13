@@ -15,6 +15,7 @@
 //  The program is not told the size of the terminal in pixels: a pseudo console only knows cells.
 // ***************************************************************************************
 
+#include <cstdio>
 #include <condition_variable>
 #include <cwchar>
 #include <cwctype>
@@ -569,6 +570,18 @@ void TERMINAL::os_start(int Cols, int Rows, int, int)
   {
     console = create_own_console(open_console, console_size(Rows, Cols), in_read, out_write);
     OS->OWN = console != nullptr;
+  }
+  {
+    // (said once, in imterm.log: which pseudo console the consoles run on)
+    static bool said = false;
+    if (said == false)
+    {
+      said = true;
+      if (console != nullptr) std::fprintf(stderr, "imterm: consoles run on OpenConsole: %s\n", narrow(open_console).c_str());
+      else if (open_console.empty()) std::fprintf(stderr, "imterm: no OpenConsole.exe found: the built-in pseudo console is used (no ImGui layer or pictures)\n");
+      else std::fprintf(stderr, "imterm: OpenConsole did not start (%s): the built-in pseudo console is used\n", narrow(open_console).c_str());
+      std::fflush(stderr);
+    }
   }
   if (!console)                                                // the system's
   {
