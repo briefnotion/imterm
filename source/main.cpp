@@ -189,6 +189,24 @@ static ImFont* load_console_font(ImGuiIO &io, float size)
 
 int main()
 {
+#ifdef _WIN32
+  // imterm is a window program on Windows (no console box behind it), so what it prints to stderr would go nowhere: it goes to a file.
+  {
+    const char *local = getenv("LOCALAPPDATA");
+    if (local != nullptr && *local != '\0')
+    {
+      std::error_code ignored;
+      const std::filesystem::path folder = std::filesystem::path(local) / "imterm";
+      std::filesystem::create_directories(folder, ignored);
+      const std::string log = (folder / "imterm.log").string();
+      if (freopen(log.c_str(), "w", stderr) == nullptr)
+      {
+        // (no log: nothing to do about it)
+      }
+    }
+  }
+#endif
+
   system_data sdSysData;
 
   glfwSetErrorCallback(glfw_error_callback);

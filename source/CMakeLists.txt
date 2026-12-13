@@ -81,6 +81,12 @@ target_link_libraries(imterm PRIVATE
 
 if(WIN32)
   target_compile_definitions(imterm PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+  # A window program, so that no console box opens behind it when it is started from Explorer.  (Its messages go to
+  #  %LOCALAPPDATA%\imterm\imterm.log: see main.cpp.)  main() stays the entry point.
+  set_target_properties(imterm PROPERTIES WIN32_EXECUTABLE ON)
+  if(MSVC)
+    target_link_options(imterm PRIVATE /ENTRY:mainCRTStartup)
+  endif()
 endif()
 
 # A load generator to run inside the terminal (./imterm_stress --help).  It stands on its own: nothing of imterm's, no libraries.
