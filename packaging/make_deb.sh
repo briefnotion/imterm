@@ -1,5 +1,5 @@
 #!/bin/sh
-# Make a Debian/Ubuntu package of the built imterm (run ./build/m first):   packaging/make_deb.sh <version>   e.g. 0.2.0-alpha
+# Make a Debian/Ubuntu package of the built imterm (run ./build/m first):   packaging/make_deb.sh <version>   e.g. 0.3.0-beta
 # Result: build/imterm_<version>_<arch>.deb.   Install it with:   sudo apt install ./imterm_*.deb   (that brings the libraries it needs)
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -66,7 +66,7 @@ Homepage: https://github.com/briefnotion/imterm
 Description: Dear ImGui terminal that can draw ImGui apps from other machines
  A terminal emulator built with Dear ImGui: several consoles, Sixel and ReGIS
  pictures, a radial menu, and a layer that draws ImGui programs run in it,
- also over ssh from another machine.  Alpha software.
+ also over ssh from another machine.  Beta software.
 CONTROL
 
 chmod -R go-w "$PKG"
