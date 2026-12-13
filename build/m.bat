@@ -57,7 +57,18 @@ if not exist CMakeCache.txt (
     )
 )
 
-cmake --build . --config Release --target imterm
-if errorlevel 1 exit /b 1
+rem Windows will not replace a program that is running: take the old one away first, so a running imterm is noticed here (and a
+rem failed build can never leave an old imterm.exe to be taken for the new one).
+if exist imterm.exe del /q imterm.exe 2>nul
+if exist imterm.exe (
+    echo m: imterm.exe is still running ^(or locked^): close it, then run m.bat again
+    exit /b 1
+)
+
+cmake --build . --config Release --target imterm || exit /b 1
+if not exist imterm.exe (
+    echo m: the build did not make imterm.exe
+    exit /b 1
+)
 echo.
 echo built: %CD%\imterm.exe
