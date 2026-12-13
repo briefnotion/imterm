@@ -1,6 +1,6 @@
 # imterm
 
-**Alpha (0.2.0-alpha).**  It runs, but it is early: expect rough edges and missing features (see *Not done yet*).
+**Alpha (0.3.0-alpha).**  It runs, but it is early: expect rough edges and missing features (see *Not done yet*).
 
 A terminal emulator drawn with [Dear ImGui](https://github.com/ocornut/imgui).  One window, up to nine terminals side by side, made for a small
 touch screen and usable with a mouse and keyboard.
