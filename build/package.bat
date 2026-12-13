@@ -5,7 +5,7 @@ rem The result is here, as imterm-windows\ and imterm-windows.zip.
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
-call m.bat
+call "%~dp0m.bat"
 if errorlevel 1 exit /b 1
 if not exist imterm.exe (
     echo package: imterm.exe was not built
