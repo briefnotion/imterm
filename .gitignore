@@ -6,3 +6,4 @@ build/*
 tools/imgui_demo
 tools/imterm_layer_send
 !build/m.bat
+!build/package.bat

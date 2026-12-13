@@ -183,7 +183,19 @@ beside `imterm.exe`, and imterm uses one when it finds it: `IMTERM_OPENCONSOLE` 
 one), beside `imterm.exe`, `%LOCALAPPDATA%\imterm\openconsole`, the copy vtmux keeps in `%LOCALAPPDATA%\vtmux\openconsole`, or (a copy of) the
 one beside the Windows Terminal it runs in.  Fonts are Consolas, Segoe UI Symbol and MS Gothic (from Windows); the radial menu's file is
 `%APPDATA%\imterm\radial_menu.json`.  An ImGui app run on a Linux machine through `ssh.exe` in a console is meant to be drawn by imterm.
-Not yet tried on Windows: everything above except that the pseudo console passes the strings.
+
+**Starting straight into a program.**  `imterm [--title TEXT] [--hold] [--] [program [arguments...]]` (on Linux too): the first console runs the
+program instead of the shell, and the window closes when it ends.  `--hold` keeps the console, with what the program said and a note, if it
+ends with an error, until a key is pressed (so a failed ssh can be read).  With this, a desktop shortcut can open an ImGui app that runs on
+a Linux machine, drawn by the Windows imterm:
+
+    imterm.exe --hold --title "Demo on Linux" ssh -t you@linuxbox "~/source/imterm/tools/imgui_demo"
+
+`tools\make_shortcut.ps1` makes such a shortcut (with the icon): `.\make_shortcut.ps1 -Name "Demo on Linux" -SshTarget you@linuxbox -Remote "~/path/to/app"`.
+(The app must be built with `imterm_remote`: it is for ImGui apps, not any Linux program with a window.)
+
+**A package.**  `build\package.bat` builds and makes `build\imterm-windows\` and a zip of it: `imterm.exe` (the C runtime inside it, so no
+Visual C++ runtime is needed), `OpenConsole.exe`, the licences, the shortcut maker and `packaging\README-WINDOWS.txt`.  Copy the folder anywhere.
 
 ## Tests (no window needed)
 

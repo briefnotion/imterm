@@ -107,9 +107,23 @@ void TERMINAL::os_start(int Cols, int Rows, int Cell_W, int Cell_H)
   {
     shell = "/bin/bash";
   }
-  const std::string shell_path = shell;
+  std::string shell_path = shell;
   std::string shell_name = shell_path;
-  char *argv[] = {shell_name.data(), nullptr};
+  std::vector<std::string> arguments = COMMAND;            // (a program given on the command line runs instead of the shell)
+  if (arguments.empty())
+  {
+    arguments.push_back(shell_name);
+  }
+  else
+  {
+    shell_path = arguments.front();
+  }
+  std::vector<char*> argv;
+  for (std::string &argument : arguments)
+  {
+    argv.push_back(argument.data());
+  }
+  argv.push_back(nullptr);
 
   const pid_t forked = forkpty(&MASTER_FD, nullptr, nullptr, &ws);
   PID = forked;
@@ -135,10 +149,10 @@ void TERMINAL::os_start(int Cols, int Rows, int Cell_W, int Cell_H)
     sigemptyset(&none);
     sigprocmask(SIG_SETMASK, &none, nullptr);
 
-    execvpe(shell_path.c_str(), argv, envp.data());
+    execvpe(shell_path.c_str(), argv.data(), envp.data());
 
-    const char *message = "imterm: could not run the shell\r\n";
-    if (::write(STDERR_FILENO, message, std::strlen(message)) < 0) {}
+    const std::string message = "imterm: could not run " + shell_path + "\r\n";
+    if (::write(STDERR_FILENO, message.data(), message.size()) < 0) {}
     _exit(127);
   }
 
@@ -318,6 +332,10 @@ void TERMINAL::os_collect()
     const pid_t r = ::waitpid(child, &status, WNOHANG);
     if (r == child || (r < 0 && errno != EINTR))
     {
+      if (r == child)
+      {
+        EXIT_CODE = WIFEXITED(status) ? WEXITSTATUS(status) : (WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 0);
+      }
       PID = -1;
       break;
     }

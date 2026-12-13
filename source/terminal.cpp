@@ -171,6 +171,24 @@ void TERMINAL::start_shell()
   os_start(EMU.cols(), EMU.rows(), cell_w, cell_h);
 }
 
+void TERMINAL::set_command(std::vector<std::string> Command, bool Hold)
+{
+  COMMAND = std::move(Command);
+  HOLD_ON_FAILURE = Hold && COMMAND.empty() == false;
+}
+
+void TERMINAL::hold_open(const std::string &Why)
+{
+  LAYER.leave();                          // (an ImGui app that was drawing would cover the note)
+  {
+    std::lock_guard<std::mutex> lock(BUF_MUTEX);
+    const std::string text = "\r\n\x1b[0m[" + Why + ".  Press a key to close.]\r\n";
+    EMU.feed(text.data(), text.size());
+  }
+  HELD = true;
+  tell_output();
+}
+
 void TERMINAL::create()
 {
   {
@@ -184,6 +202,12 @@ void TERMINAL::create()
 
   start_shell();
 
+  if (PID <= 0 && SHELL_EXITED.load() && HOLD_ON_FAILURE)
+  {
+    SHELL_EXITED = false;                 // it did not start: what could be said of it is on the screen, and kept
+    hold_open(COMMAND.front() + " could not be started");
+  }
+
   if (PID > 0)
   {
     T = std::thread([this] { reader_thread(); });
@@ -192,6 +216,12 @@ void TERMINAL::create()
 
 void TERMINAL::send_command(const std::string& Characters)
 {
+  if (HELD.load())
+  {
+    SHELL_EXITED = true;                // (a kept console: a key closes it)
+    tell_output();
+    return;
+  }
   VIEW_OFFSET = 0;                      // Typing shows you the live screen.
   write_all(Characters.data(), Characters.size());
 }
@@ -435,6 +465,11 @@ void TERMINAL::reader_thread()
   {
     // It ended by itself: collect how, then let the program know.
     os_collect();
+    if (HOLD_ON_FAILURE && EXIT_CODE != 0)
+    {
+      hold_open(COMMAND.front() + " ended with code " + std::to_string(EXIT_CODE));
+      return;
+    }
     SHELL_EXITED = true;
     tell_output();
   }

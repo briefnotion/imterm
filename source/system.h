@@ -74,9 +74,11 @@ struct system_data
   std::deque<std::unique_ptr<TERMINAL>> TERMINAL_THREADS;    // The consoles, one per tab.
 
   // Start one more console and show it.  (The "+" button does the same.)
-  TERMINAL& add_terminal()
+  //  With a Command, the console runs that program instead of the shell (see command_line.h).
+  TERMINAL& add_terminal(std::vector<std::string> Command = {}, bool Hold = false)
   {
     TERMINAL_THREADS.push_back(std::make_unique<TERMINAL>());
+    TERMINAL_THREADS.back()->set_command(std::move(Command), Hold);
     TERMINAL_THREADS.back()->create();
     PANEL_CONTROL.PANELS.TERMINAL_SELECTED = (int)TERMINAL_THREADS.size() - 1;
     return *TERMINAL_THREADS.back();

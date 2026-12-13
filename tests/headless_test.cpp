@@ -8,6 +8,7 @@
 #include <cstring>
 #include <algorithm>
 #include <string>
+#include <functional>
 #include <thread>
 #include <chrono>
 #include <sys/stat.h>
@@ -15,6 +16,7 @@
 
 #include "imgui_internal.h"
 #include "../source/system.h"
+#include "../source/command_line.h"
 #include "../source/screen4.h"
 #include "../source/widgets_terminal.h"
 #include "imterm_wire.h"
@@ -100,6 +102,30 @@ static std::string screen_text()
   return out;
 }
 
+// The screen of any terminal as text, one row per line.
+static std::string text_of(TERMINAL &t)
+{
+  std::lock_guard<std::mutex> lock(t.BUF_MUTEX);
+  std::string out;
+  std::string line, reverse, map;
+  for (int r = 0; r < t.rows(); r++)
+  {
+    t.get_line_text(r, false, line, reverse, map);
+    out += line + '\n';
+  }
+  return out;
+}
+
+static bool wait_for(const std::function<bool()> &done, int ms = 5000)
+{
+  for (int waited = 0; waited < ms; waited += 10)
+  {
+    if (done()) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return done();
+}
+
 int main()
 {
   ImGui::CreateContext();
@@ -141,6 +167,49 @@ int main()
     check(move.value(1500) == part_way && move.value(2500) == 1.0f, "animation: turned round part of the way, no jump");
     move.move_to(3000, 2.0f, 1000.0f, ANIMATE_VALUE::CURVE::LINEAR);
     check(std::fabs(move.value(3500) - 1.5f) < 0.001f, "animation: the straight curve is half way at half time");
+  }
+
+  // What imterm is told when it starts, and a program run instead of the shell (a desktop shortcut carries one).
+  {
+    const COMMAND_LINE a = COMMAND_LINE::parse({"--hold", "--title", "Demo", "ssh", "-t", "me@box", "./app"});
+    check(a.PROBLEM.empty() && a.HOLD && a.TITLE == "Demo" && a.COMMAND.size() == 4 && a.COMMAND[0] == "ssh" && a.COMMAND[3] == "./app", "command line: options, then the program and its arguments");
+    const COMMAND_LINE b = COMMAND_LINE::parse({});
+    check(b.PROBLEM.empty() && b.COMMAND.empty() && b.HOLD == false && b.TITLE == "imterm", "command line: nothing given means the shell");
+    check(COMMAND_LINE::parse({"--bogus"}).PROBLEM.empty() == false && COMMAND_LINE::parse({"--title"}).PROBLEM.empty() == false, "command line: an unknown option, or --title without a text, is said");
+    const COMMAND_LINE c = COMMAND_LINE::parse({"sh", "--hold"});
+    check(c.HOLD == false && c.COMMAND.size() == 2 && c.COMMAND[1] == "--hold", "command line: after the program, options are the program's");
+    const COMMAND_LINE d = COMMAND_LINE::parse({"--", "--hold"});
+    check(d.HOLD == false && d.COMMAND.size() == 1 && d.COMMAND[0] == "--hold" && COMMAND_LINE::parse({"-h"}).HELP, "command line: -- ends the options; -h asks for help");
+
+    {
+      TERMINAL t;
+      t.set_command({"sh", "-c", "printf '%s|' \"$1\" \"$2\"; echo done_one", "x", "a b", "c  d"}, true);
+      t.create();
+      check(wait_for([&] { return t.SHELL_EXITED.load(); }) && t.HELD.load() == false, "a program runs instead of the shell, and the console closes when it ends well");
+      check(text_of(t).find("a b|c  d|done_one") != std::string::npos, "its arguments arrive whole (spaces kept)");
+    }
+    {
+      TERMINAL t;
+      t.set_command({"sh", "-c", "echo said_this; exit 3"}, true);
+      t.create();
+      check(wait_for([&] { return t.HELD.load(); }), "a program that ends with an error is held (with --hold)");
+      const std::string text = text_of(t);
+      check(t.SHELL_EXITED.load() == false && text.find("said_this") != std::string::npos && text.find("ended with code 3") != std::string::npos, "what it said stays on the screen with a note, and the console stays");
+      t.send_command("x");
+      check(wait_for([&] { return t.SHELL_EXITED.load(); }), "a key closes a held console");
+    }
+    {
+      TERMINAL t;
+      t.set_command({"sh", "-c", "exit 3"}, false);
+      t.create();
+      check(wait_for([&] { return t.SHELL_EXITED.load(); }) && t.HELD.load() == false, "without --hold an error closes the console as before");
+    }
+    {
+      TERMINAL t;
+      t.set_command({"/no/such/program_imterm"}, true);
+      t.create();
+      check(wait_for([&] { return t.HELD.load(); }) && text_of(t).find("could not run") != std::string::npos, "a program that cannot be run is said, and held");
+    }
   }
 
   SD.add_terminal();

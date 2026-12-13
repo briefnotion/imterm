@@ -1,0 +1,4 @@
+// The icon of imterm.exe (Windows).  Number 1 is the one Explorer, shortcuts and the taskbar show; GLFW_ICON is the name GLFW looks for
+//  to put it on the window's title bar.
+1 ICON "imterm.ico"
+GLFW_ICON ICON "imterm.ico"

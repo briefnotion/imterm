@@ -103,6 +103,10 @@ class TERMINAL : private vtmux::EmulatorListener
   int TOLD_ROWS = 0;                  // What the shell was last told its size is.
   int TOLD_COLS = 0;
 
+  std::vector<std::string> COMMAND;   // The program to run instead of the shell (empty: the shell).
+  bool HOLD_ON_FAILURE = false;
+  int EXIT_CODE = 0;                  // How it ended (set by os_collect): 0 is fine.
+  void hold_open(const std::string &Why);   // Keep the console: show Why, and wait for a key.
   void start_shell();
   void reader_thread();
   void tell_size();                   // The shell's window size (os_set_size) and the ReGIS grid.  Call with BUF_MUTEX held.
@@ -153,6 +157,7 @@ class TERMINAL : private vtmux::EmulatorListener
   IMGUI_LAYER &imgui_layer() { return LAYER; }
 
   std::atomic<bool> SHELL_EXITED {false};
+  std::atomic<bool> HELD {false};     // The program ended with an error and the console is being kept: a key closes it.
 
   // The size of one text cell on the screen in pixels.  The widget sets it each time it draws
   //  (under BUF_MUTEX).  0 until it has.
@@ -165,6 +170,9 @@ class TERMINAL : private vtmux::EmulatorListener
   TERMINAL(const TERMINAL&) = delete;
   TERMINAL& operator=(const TERMINAL&) = delete;
 
+  // Before create(): run this program (and its arguments) instead of the shell.  Hold: if it ends with an error, keep the console, with
+  //  what it said and a note, until a key is pressed (send_command), then it is closed.  Empty: the shell.
+  void set_command(std::vector<std::string> Command, bool Hold);
   void create();                                      // Start the shell and the reader thread.
 
   // Called by the reader thread when the screen may have changed (output came, or the shell ended), without BUF_MUTEX held.  A program

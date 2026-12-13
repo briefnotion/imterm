@@ -15,6 +15,12 @@ endif()
 project(imterm)
 
 if(WIN32)
+  enable_language(RC)
+  # The C runtime goes into imterm.exe (and GLFW), so that it runs on a PC that has no Visual C++ runtime installed.
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
+
+if(WIN32)
   # GLFW: one installed (vcpkg, say) if cmake finds it, else GLFW 3.4 is fetched and built with imterm.
   find_package(glfw3 QUIET)
   if(NOT glfw3_FOUND)
@@ -80,6 +86,8 @@ target_link_libraries(imterm PRIVATE
 )
 
 if(WIN32)
+  target_sources(imterm PRIVATE imterm.rc)       # the icon
+  target_link_libraries(imterm PRIVATE shell32 user32)   # (CommandLineToArgvW, MessageBox)
   target_compile_definitions(imterm PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
   # A window program, so that no console box opens behind it when it is started from Explorer.  (Its messages go to
   #  %LOCALAPPDATA%\imterm\imterm.log: see main.cpp.)  main() stays the entry point.

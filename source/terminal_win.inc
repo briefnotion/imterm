@@ -611,7 +611,17 @@ void TERMINAL::os_start(int Cols, int Rows, int, int)
 
   // the shell, on the console
   std::wstring line;
-  append_argument(line, widen(default_shell()));
+  if (COMMAND.empty())
+  {
+    append_argument(line, widen(default_shell()));
+  }
+  else
+  {
+    for (const std::string &argument : COMMAND)       // a program given on the command line runs instead of the shell
+    {
+      append_argument(line, widen(argument));
+    }
+  }
   std::vector<wchar_t> command_line(line.begin(), line.end());
   command_line.push_back(L'\0');
   std::vector<wchar_t> environment = environment_block();
@@ -639,7 +649,7 @@ void TERMINAL::os_start(int Cols, int Rows, int, int)
   }
   if (!ok)
   {
-    failed(windows_error("could not run the shell"));
+    failed(windows_error(COMMAND.empty() ? "could not run the shell" : ("could not run " + COMMAND.front()).c_str()));
     return;                                                    // (os_release closes what is open)
   }
 
@@ -791,5 +801,10 @@ bool TERMINAL::os_shell_ended()
 
 void TERMINAL::os_collect()
 {
+  DWORD code = 0;
+  if (OS != nullptr && OS->PROCESS != nullptr && GetExitCodeProcess(OS->PROCESS, &code) && code != STILL_ACTIVE)
+  {
+    EXIT_CODE = (int)code;
+  }
   PID = -1;                                   // (nothing to collect: Windows has no zombies)
 }

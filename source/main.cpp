@@ -30,7 +30,14 @@
 #include "screen4.h"
 #include "screen4_helper.h"
 #include "widgets_terminal.h"
+#include "command_line.h"
 #include "font_files.h"
+
+#ifdef _WIN32
+// (After everything of ours: windows.h defines upper case names such as TEXT and ERROR that members of ours use.)
+#include <windows.h>
+#include <shellapi.h>
+#endif
 
 #ifndef GL_CLAMP_TO_EDGE
 #define GL_CLAMP_TO_EDGE 0x812F       // (OpenGL 1.2: Windows' gl.h is 1.1)
@@ -187,7 +194,39 @@ static ImFont* load_console_font(ImGuiIO &io, float size)
   return console;
 }
 
-int main()
+// The arguments, as UTF-8 text (on Windows the command line is read as wide characters, so that any name arrives whole).
+static std::vector<std::string> program_arguments(int Argc, char **Argv)
+{
+  std::vector<std::string> args;
+#ifdef _WIN32
+  (void)Argc;
+  (void)Argv;
+  int count = 0;
+  wchar_t **wide = CommandLineToArgvW(GetCommandLineW(), &count);
+  if (wide != nullptr)
+  {
+    for (int i = 1; i < count; i++)
+    {
+      const int size = WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, nullptr, 0, nullptr, nullptr);
+      std::string text(size > 0 ? (size_t)size - 1 : 0, '\0');
+      if (size > 1)
+      {
+        WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, text.data(), size, nullptr, nullptr);
+      }
+      args.push_back(text);
+    }
+    LocalFree(wide);
+  }
+#else
+  for (int i = 1; i < Argc; i++)
+  {
+    args.push_back(Argv[i]);
+  }
+#endif
+  return args;
+}
+
+int main(int argc, char **argv)
 {
 #ifdef _WIN32
   // imterm is a window program on Windows (no console box behind it), so what it prints to stderr would go nowhere: it goes to a file.
@@ -206,6 +245,23 @@ int main()
     }
   }
 #endif
+
+  const COMMAND_LINE command_line = COMMAND_LINE::parse(program_arguments(argc, argv));
+  if (command_line.HELP || command_line.PROBLEM.empty() == false)
+  {
+    if (command_line.PROBLEM.empty() == false)
+    {
+      fprintf(stderr, "imterm: %s\n", command_line.PROBLEM.c_str());
+    }
+#ifdef _WIN32
+    // (A window program has no console to print to: it is said in a box.)
+    MessageBoxA(nullptr, (command_line.PROBLEM.empty() ? std::string() : "imterm: " + command_line.PROBLEM + "\n\n") + COMMAND_LINE::usage(),
+                "imterm", MB_OK | (command_line.PROBLEM.empty() ? MB_ICONINFORMATION : MB_ICONERROR));
+#else
+    fputs(COMMAND_LINE::usage(), command_line.PROBLEM.empty() ? stdout : stderr);
+#endif
+    return command_line.PROBLEM.empty() ? 0 : 2;
+  }
 
   system_data sdSysData;
 
@@ -239,7 +295,7 @@ int main()
   glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
 
   // The window starts at the size of the default grid (set after the first frame, when the font is known); after that the grid follows the window.
-  GLFWwindow *window = glfwCreateWindow(900, 520, "imterm", nullptr, nullptr);
+  GLFWwindow *window = glfwCreateWindow(900, 520, command_line.TITLE.c_str(), nullptr, nullptr);
   if (window == nullptr)
   {
     fprintf(stderr, "Window Error\n");
@@ -275,7 +331,7 @@ int main()
   // Start the first shell.  New output, from any console, wakes the loop below.
   std::atomic<bool> new_output{false};
   const auto wake = [&new_output]() { new_output = true; glfwPostEmptyEvent(); };
-  sdSysData.add_terminal().set_on_output(wake);
+  sdSysData.add_terminal(command_line.COMMAND, command_line.HOLD).set_on_output(wake);
 
   // Colors, as rasfled starts them.  The corpo theme color: IMTERM_CORPO=red (or orange, yellow, green, cyan, blue, purple, pink, white,
   //  grey, or RRGGBB) starts in corpo mode with it; otherwise it is red, and the Corpo button switches the mode on.
