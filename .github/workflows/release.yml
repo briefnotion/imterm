@@ -1,0 +1,106 @@
+# Builds imterm for Windows (a portable zip and a Setup installer) and for Debian/Ubuntu (a .deb).
+#  - Run by hand (Actions > release > Run workflow): builds everything and keeps it as downloadable "artifacts" for a few days; nothing is published.
+#  - On a tag that starts with v (git tag v0.3.0-alpha && git push origin v0.3.0-alpha): the same, and then a DRAFT release is made with the
+#    files attached.  A draft is seen only by you until you press "Publish release" on GitHub.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Version
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then V="${GITHUB_REF_NAME#v}"; else V="0.0.0-dev.${GITHUB_SHA::7}"; fi
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+
+      - name: Build and package (build\package.bat)
+        shell: cmd
+        run: build\package.bat
+
+      - name: Installer (Inno Setup)
+        shell: cmd
+        run: |
+          choco install innosetup -y --no-progress
+          "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" /DAppVersion=%VERSION% packaging\imterm.iss
+          copy /y build\imterm-windows.zip build\imterm-%VERSION%-windows-portable.zip
+
+      - name: What was made
+        shell: cmd
+        run: dir build\imterm-*.exe build\imterm-*.zip build\imterm-windows
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            build/imterm-*-windows-setup.exe
+            build/imterm-*-windows-portable.zip
+
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then V="${GITHUB_REF_NAME#v}"; else V="0.0.0-dev.${GITHUB_SHA::7}"; fi
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+
+      - name: Tools and libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake g++ make libglfw3-dev libgl-dev dpkg-dev
+
+      - name: Build
+        run: ./build/m
+
+      - name: .deb
+        run: packaging/make_deb.sh "$VERSION"
+
+      - name: What was made
+        run: |
+          ls -l build/*.deb
+          dpkg-deb -I build/*.deb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: build/imterm_*.deb
+
+  release:
+    needs: [windows, linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd files
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --prerelease \
+            --title "imterm $GITHUB_REF_NAME" --generate-notes ./*

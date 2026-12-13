@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=imterm
+GenericName=Terminal
+Comment=A Dear ImGui terminal that can draw ImGui apps run on other machines
+Exec=imterm
+Icon=imterm
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;console;shell;ssh;
+StartupWMClass=imterm
