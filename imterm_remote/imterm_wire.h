@@ -37,7 +37,12 @@
 namespace imterm_wire
 {
 
+// (GCC and Clang say it with a macro; Visual C++ has none, and every Windows target is little endian.)
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__)
 static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the wire format is little endian, and so far so are the machines");
+#elif !defined(_WIN32)
+#error "cannot tell the byte order of this machine: the wire format is little endian"
+#endif
 
 constexpr uint32_t VERSION = 1;
 

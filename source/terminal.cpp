@@ -2,13 +2,6 @@
 //  imterm : terminal.cpp   (generation 3)   See terminal.h.
 // ***************************************************************************************
 
-#ifdef _WIN32
-#include "platform.h"       // (before anything with "using namespace std")
-#include <windows.h>
-#include <winternl.h>
-#include <tlhelp32.h>
-#endif
-
 #include "terminal.h"
 
 #include <algorithm>
@@ -23,6 +16,11 @@
 
 // The part of TERMINAL that is the system's: a pseudo-terminal on Unix, a pseudo console on Windows.
 #ifdef _WIN32
+// (After terminal.h, not before: windows.h defines TEXT and other upper case names that regis_plot.h uses for members.  platform.h,
+//  which terminal.h includes, has set WIN32_LEAN_AND_MEAN and NOMINMAX.)
+#include <windows.h>
+#include <winternl.h>
+#include <tlhelp32.h>
 #include "terminal_win.inc"
 #else
 #include "terminal_posix.inc"
