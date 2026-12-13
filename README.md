@@ -15,6 +15,18 @@ touch screen and usable with a mouse and keyboard.
 - It started as the console of **rasfled2**, taken out on its own, and went back into rasfled as its console.
   This is **generation 3**: vtmux's parser and screen, inside rasfled's widget structure.
 
+## Download and install
+
+No compiling: take the files from the [Releases](https://github.com/briefnotion/imterm/releases) page (built by GitHub from this repository, see
+`.github/workflows/release.yml`).
+
+- **Windows 10 (1809) or later:** `imterm-<version>-windows-setup.exe` installs it for you alone (no administrator), with a Start menu entry
+  and, if you tick it, a desktop icon; Windows will say "unknown publisher" because the installer is not signed (More info, Run anyway).
+  `imterm-<version>-windows-portable.zip` is the same folder to unzip anywhere.  See *Windows* below.
+- **Debian / Ubuntu 24.04 or later:** `sudo apt install ./imterm_<version>_amd64.deb` (it brings the libraries and the DejaVu font it needs;
+  imterm then shows in the app menu).  `packaging/make_deb.sh` makes it from a build.
+- **Other Linux:** build it (next section).
+
 ## Quick start
 
 Linux, a C++20 compiler, CMake, GLFW and OpenGL development files:
