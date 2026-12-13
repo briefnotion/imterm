@@ -178,7 +178,8 @@ From a normal prompt:
 `m.bat` finds Visual Studio itself and has cmake fetch GLFW (3.4) unless one is installed.  Each console is a Windows pseudo console (ConPTY)
 running your shell (`%SHELL%` if it names a program, else PowerShell, else cmd), taken from vtmux's Windows code (`source/terminal_win.inc`).
 The built-in pseudo console drops the ImGui layer's strings, Sixel and ReGIS (`tools/conpty_probe.cpp` shows it); Windows Terminal's
-`OpenConsole.exe` passes them both ways, so imterm uses one when it finds it: `IMTERM_OPENCONSOLE` (a path, or `system` to use the built-in
+`OpenConsole.exe` passes them both ways, so `m.bat` fetches Microsoft's (the ConPTY package, MIT, checksummed; see `third_party/openconsole`)
+beside `imterm.exe`, and imterm uses one when it finds it: `IMTERM_OPENCONSOLE` (a path, or `system` to use the built-in
 one), beside `imterm.exe`, `%LOCALAPPDATA%\imterm\openconsole`, the copy vtmux keeps in `%LOCALAPPDATA%\vtmux\openconsole`, or (a copy of) the
 one beside the Windows Terminal it runs in.  Fonts are Consolas, Segoe UI Symbol and MS Gothic (from Windows); the radial menu's file is
 `%APPDATA%\imterm\radial_menu.json`.  An ImGui app run on a Linux machine through `ssh.exe` in a console is meant to be drawn by imterm.

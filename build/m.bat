@@ -5,7 +5,7 @@ rem   m.bat          build imterm (configures first if needed)
 rem   m.bat clean    remove what was built (this script stays)
 rem The program ends up here as imterm.exe.  It needs Windows 10 1809 or later.  GLFW is fetched by cmake (git needed) unless
 rem one is installed.  For pictures and the ImGui layer it uses Windows Terminal's OpenConsole.exe (see source/terminal_win.inc).
-setlocal
+setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
 if /i "%~1"=="clean" (
@@ -70,5 +70,31 @@ if not exist imterm.exe (
     echo m: the build did not make imterm.exe
     exit /b 1
 )
+
+rem Windows Terminal's OpenConsole.exe, beside imterm.exe: the pseudo console that lets the ImGui layer and pictures through (the one Windows
+rem has built in drops them).  Microsoft's own package, fetched once and checked; imterm still works as a text terminal without it.
+set "OC_VERSION=1.25.261109001"
+set "OC_SHA256=3d77f535df848e44225c2a8912ac844fecb23f3057732b639f3034b587496f09"
+if not exist OpenConsole.exe (
+    echo m: fetching OpenConsole.exe ^(Microsoft.Windows.Console.ConPTY %OC_VERSION%^)
+    if exist openconsole_pkg rmdir /s /q openconsole_pkg
+    mkdir openconsole_pkg
+    curl.exe -sSL -f -m 120 -o openconsole_pkg\pkg.zip "https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/%OC_VERSION%/microsoft.windows.console.conpty.%OC_VERSION%.nupkg"
+    set "OC_GOT="
+    for /f "skip=1 tokens=*" %%h in ('certutil -hashfile openconsole_pkg\pkg.zip SHA256 2^>nul') do if not defined OC_GOT set "OC_GOT=%%h"
+    if /i "!OC_GOT: =!"=="%OC_SHA256%" (
+        tar.exe -xf openconsole_pkg\pkg.zip -C openconsole_pkg build/native/runtimes/x64/OpenConsole.exe
+        if exist openconsole_pkg\build\native\runtimes\x64\OpenConsole.exe (
+            copy /y openconsole_pkg\build\native\runtimes\x64\OpenConsole.exe OpenConsole.exe >nul
+            copy /y ..\third_party\openconsole\LICENSE OpenConsole-LICENSE.txt >nul
+        )
+    ) else (
+        echo m: the OpenConsole package did not download or its checksum is wrong ^(got "!OC_GOT!"^)
+    )
+    rmdir /s /q openconsole_pkg 2>nul
+    if not exist OpenConsole.exe echo m: no OpenConsole.exe: imterm will work as a text terminal, without the ImGui layer or pictures
+)
+
 echo.
 echo built: %CD%\imterm.exe
+if exist OpenConsole.exe (echo with:  %CD%\OpenConsole.exe) else (echo without OpenConsole.exe: see third_party\openconsole\README.md)
