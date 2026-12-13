@@ -1473,6 +1473,9 @@ int main()
     send(imterm_wire::encode_hello(1, imterm_wire::FLAG_CLAIMS_VERTICAL) + imterm_wire::encode_texture(1, 0, 2, 2, 0, 0, 2, 2, white) +
          imterm_wire::encode_frame(good_frame(1)));
     check(layer.active() && layer.frame() != nullptr && layer.frame()->NUMBER == 1, "layer: a good frame shows");
+    check(layer.streaming(std::chrono::steady_clock::now()), "layer: a frame just came: the screen is to draw at its own rate");
+    std::this_thread::sleep_for(std::chrono::milliseconds(450));
+    check(layer.active() && layer.streaming(std::chrono::steady_clock::now()) == false, "layer: and when no frames come, it is not asked to (the screen may sleep)");
     check(layer.claims_vertical(), "layer: the hello's claim of vertical drags is heard");
     check(made == 1 && put == 1, "layer: its texture was made and filled where the graphics are");
     check(drew_color(red) && drew_color(backdrop), "layer: the frame is drawn (its rectangle and its backdrop)");

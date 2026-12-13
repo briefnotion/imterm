@@ -378,7 +378,14 @@ int main()
 
     if (glfwGetTime() < awake_until || frames_left >= 0)
     {
-      const double wait = last_frame + 1.0 / (terminal_screen.is_sliding() ? SLIDE_LIMIT : FRAMES_PER_SECOND) - glfwGetTime();
+      // An ImGui app that is sending frames is drawn at the screen's own rate (as a slide is), not at the idle rate.
+      bool app_streaming = false;
+      const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+      for (auto &terminal : sdSysData.TERMINAL_THREADS)
+      {
+        app_streaming = app_streaming || terminal->imgui_layer().streaming(now);
+      }
+      const double wait = last_frame + 1.0 / (terminal_screen.is_sliding() || app_streaming ? SLIDE_LIMIT : FRAMES_PER_SECOND) - glfwGetTime();
       if (wait > 0.0)
       {
         std::this_thread::sleep_for(std::chrono::duration<double>(wait));

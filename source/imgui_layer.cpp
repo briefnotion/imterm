@@ -312,6 +312,7 @@ bool IMGUI_LAYER::handle_frame(const std::vector<uint8_t> &Bytes)
   LATEST = frame;
   ACTIVE = true;
   FRAMES_SHOWN++;
+  LAST_SHOWN_MS = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
   return true;
 }
 

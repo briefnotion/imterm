@@ -66,6 +66,15 @@ class IMGUI_LAYER
 
   bool active() const { return ACTIVE.load(); }
 
+  // Has an app's frame come in the last Within milliseconds?  The screen then draws as fast as its refresh, so that an app that animates
+  //  is not held to the idle rate (an app that has nothing to draw sends no frames, and the screen goes back to sleep).
+  bool streaming(std::chrono::steady_clock::time_point Now, int Within = 300) const
+  {
+    const int64_t at = LAST_SHOWN_MS.load();
+    return ACTIVE.load() && at != 0 &&
+           std::chrono::duration_cast<std::chrono::milliseconds>(Now.time_since_epoch()).count() - at <= Within;
+  }
+
   // The newest frame (nullptr: none).  The frame is not changed once it is published.
   std::shared_ptr<const imterm_wire::FRAME> frame() const;
 
@@ -102,6 +111,7 @@ class IMGUI_LAYER
 
   // How many frames were taken and how many dropped, for tests and the curious.
   std::atomic<uint64_t> FRAMES_SHOWN {0};
+  std::atomic<int64_t> LAST_SHOWN_MS {0};         // when the last frame was published (steady clock, milliseconds)
   std::atomic<uint64_t> FRAMES_DROPPED {0};
 
   private:
