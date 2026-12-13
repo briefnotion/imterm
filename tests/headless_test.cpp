@@ -508,6 +508,17 @@ int main()
 
   check(term().CELL_REAL_W > 5.0f && term().CELL_REAL_H > 10.0f, "widget told the terminal the real cell size");
 
+  // The Delete key deletes the character under the cursor (it used to send Ctrl+D, which an empty prompt takes as end of input).
+  io.AddKeyEvent(ImGuiMod_Ctrl, true);
+  press(ImGuiKey_U);
+  io.AddKeyEvent(ImGuiMod_Ctrl, false);
+  type("echo delQZ");
+  press(ImGuiKey_LeftArrow);
+  press(ImGuiKey_Delete);
+  frames(5);
+  check(screen_text().find("echo delQ") != std::string::npos && screen_text().find("echo delQZ") == std::string::npos,
+        "the Delete key deletes the character under the cursor");
+  check(term().SHELL_EXITED.load() == false, "and the Delete key does not end the shell");
   io.AddKeyEvent(ImGuiMod_Ctrl, true);          // Ctrl+U clears the recalled command line
   press(ImGuiKey_U);
   io.AddKeyEvent(ImGuiMod_Ctrl, false);

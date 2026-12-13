@@ -463,11 +463,11 @@ void TERMINAL_SCREEN::keyboard_terminal(system_data &sdSysData, TERMINAL &Term)
         // Send ASCII 127 (DEL), which acts as a backspace in a shell
         command_to_send = std::string("\x7F");
       }
-      // Delete (sends Ctrl+D/EOF, which is common behavior)
-      else if (ImGui::IsKeyPressed(ImGuiKey_Delete, false))
+      // Delete: the key that deletes the character under the cursor (ESC [ 3 ~, as xterm sends it), and repeats while it is held.
+      //  (It sent Ctrl+D before, which an empty prompt takes as end of input and closes the shell on.)
+      else if (ImGui::IsKeyPressed(ImGuiKey_Delete, true))
       {
-        // Send Ctrl+D (EOF/Delete)
-        command_to_send = std::string("\x04");
+        command_to_send = "\x1B[3~";
       }
       // ESCAPE KEY (Sends single byte \x1B)
       else if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
