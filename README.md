@@ -46,7 +46,7 @@ katakana only) merged in, taken from `/usr/share/fonts/truetype/dejavu`, `.../tr
 fonts are skipped; at least DejaVu Sans Mono is
 needed for a good result, or ImGui's own font is used.
 
-Environment: `IMTERM_CORPO=red` (or another color) starts in corpo mode (for now the only way to it).  `IMTERM_PLATFORM=wayland` uses GLFW's Wayland backend (by default imterm asks for X11 /
+Environment: `IMTERM_CORPO=red` (or another color) starts in corpo mode (or add the Corpo item to the long-press menu, below).  `IMTERM_PLATFORM=wayland` uses GLFW's Wayland backend (by default imterm asks for X11 /
 XWayland: GLFW 3.4's Wayland backend crashes in `glfwTerminate` when the window closes).  `IMTERM_EXIT_AFTER_FRAMES=N` closes the window
 after N frames (for tests).
 
@@ -85,8 +85,8 @@ make an item in that ring, **Edit** lists everything with Edit, Up, Down and Del
 **+ Internal** at the end of each list.  The forms take the keyboard, and the screen behind them is darkened.  At most 16 items in a
 ring, and three rings deep.
 
-There are two kinds of item.  An **internal** one does something the program has: Copy and Paste here (the menu starts as those two),
-and in rasfled also Corpo and Theme; its name is the action's.  A **command** types at the console's prompt, and has
+There are two kinds of item.  An **internal** one does something the program has: Copy, Paste, Corpo (switches corpo mode, with its fade) and Theme (a window
+to choose the color corpo mode uses), as in rasfled (the menu starts as Copy and Paste; add the others with the **+**); its name is the action's.  A **command** types at the console's prompt, and has
 
 - a **name**, which is what the ring shows;
 - **Change directory first** and a path: `cd <path>` and Enter are typed before anything else;
@@ -356,7 +356,7 @@ Width is cropped, not reflowed (the engine's rule): a line cut by a narrower win
 
 ## Not done yet
 
-- imterm has no Corpo or Theme item for the menu (rasfled adds its own with `add_action`), and the forms need a keyboard: no on-screen one.
+- the menu's forms need a keyboard: no on-screen one.
 - The gesture timings were tried by touch in rasfled, in the car, and worked; a longer paste into a slow program still waits on the main
   thread (`TERMINAL::write_all`).
 - No middle-click "primary selection": there is one clipboard.

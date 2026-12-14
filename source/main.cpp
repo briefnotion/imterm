@@ -83,6 +83,44 @@ static void corpo_theme_from_name(system_data &sdSysData, const std::string &Nam
   }
 }
 
+// The Theme window: the colors corpo mode uses, as buttons in their own colors (rasfled's Running Color window, with only the choosing).
+static void draw_theme_window(system_data &sdSysData, bool &Open)
+{
+  static const struct { const char *LABEL; int COLOR; } choices[] =
+  {
+    {"Red", RAS_RED}, {"Green", RAS_GREEN}, {"Blue", RAS_BLUE}, {"Purple", RAS_PURPLE}, {"Yellow", RAS_YELLOW},
+    {"Cyan", RAS_CYAN}, {"Orange", RAS_ORANGE}, {"Pink", RAS_PINK}, {"White", RAS_WHITE}, {"Grey", RAS_GREY},
+  };
+  const ImVec2 button(120.0f, 75.0f);
+  const imterm_theme::THEME own = imterm_theme::default_theme();      // (the colors as they are in normal mode: in corpo mode every button would be the theme color)
+
+  COLOR_COMBOS &colors = sdSysData.PANEL_CONTROL.COLOR_SELECT;
+  ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x * 0.5f, ImGui::GetIO().DisplaySize.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+  if (ImGui::Begin("Theme", &Open, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize |
+                                   ImGuiWindowFlags_NoCollapse))
+  {
+    int shown = 0;
+    for (const auto &choice : choices)
+    {
+      if (shown % 2 == 1)
+      {
+        ImGui::SameLine();
+      }
+      shown++;
+      ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(own.color(choice.COLOR, imterm_theme::ROLE_STANDARD)));
+      ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(own.color(choice.COLOR, imterm_theme::ROLE_HOVERED)));
+      ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::ColorConvertU32ToFloat4(own.color(choice.COLOR, imterm_theme::ROLE_ACTIVE)));
+      if (ImGui::Button(choice.LABEL, button))
+      {
+        colors.void_color_set(sdSysData.PROGRAM_TIME.current_frame_time(), choice.COLOR);     // (corpo mode's color; running colors fade to it)
+        Open = false;
+      }
+      ImGui::PopStyleColor(3);
+    }
+  }
+  ImGui::End();
+}
+
 static const ImWchar glyph_ranges[] =
 {
   0x0020, 0x00FF,       // Basic Latin
@@ -374,6 +412,15 @@ int main(int argc, char **argv)
   };
   share_theme();
 
+  // The menu's "internal" items rasfled has: Corpo switches corpo mode (with its fade), Theme opens a small window to choose the color corpo mode
+  //  uses.  (The names are the ones the menu file keeps, so a menu made in rasfled works here.)
+  bool theme_window_open = false;
+  terminal_screen.add_action("corpo", "Corpo", [&sdSysData]()
+  {
+    sdSysData.PANEL_CONTROL.COLOR_SELECT.toggle_void_color(sdSysData.PROGRAM_TIME.current_frame_time());
+  });
+  terminal_screen.add_action("theme", "Theme", [&theme_window_open]() { theme_window_open = true; });
+
   // The radial menu's items are kept in $XDG_CONFIG_HOME/imterm/radial_menu.json (or ~/.config/imterm/radial_menu.json); on Windows,
   //  in %APPDATA%\imterm\radial_menu.json.
   {
@@ -555,6 +602,11 @@ int main(int argc, char **argv)
       }
     }
     ImGui::End();
+
+    if (theme_window_open)
+    {
+      draw_theme_window(sdSysData, theme_window_open);
+    }
 
     ImGui::Render();
     int display_w, display_h;
