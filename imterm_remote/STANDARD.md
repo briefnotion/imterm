@@ -11,6 +11,10 @@ to the rules below, and a new program (imweather, a skinned command-line tool) n
 2. Put your program in `frame()`. `run_inside` and `run_window` are the two ways of running; they call it and nothing else of yours.
 3. Run it from an imterm console, and again with `--window`. If both look right and answer the mouse, you are done with the plumbing.
 
+The template takes `--window`, `--no-aa` and `--help`, keeps the host's text size through the style hook, and follows corpo mode in its backdrop;
+it has been run in an imterm console (normal and corpo mode) and in a window of its own. If you are making several small tools, or a skin for a
+command-line program, see "Skinning a command-line program" below and the `imtools` repository.
+
 `tools/imgui_demo.cpp` in imterm is a bigger example (pictures, a plot, the textures, the demo window), and imweather is a whole program.
 
 ## The look: what comes from the host
@@ -57,23 +61,50 @@ back up. A change to the look is made in the host, and every program follows.
 - **Options for slow links:** a `--no-aa` style switch (antialiasing off sends about half the points) is worth having; see imweather.
 - **Fonts are yours, the size is the host's.** Load your own typeface (the font file is not handed down). `ImGui_ImplImterm_Theme().FONT_SIZE` is the host's
   text size in pixels (0: none given); to match it with Dear ImGui 1.92 or newer, set `style.FontScaleMain = FONT_SIZE / your_font_pixels` in the style hook, as imweather
-  does (`run_inside` in its `main.cpp`). Older ImGui makes the font once, before the host has said anything, so it keeps its own size.
+  does (`run_inside` in its `main.cpp`). Older ImGui makes the font once, before the host has said anything, so it keeps its own size. With the built-in font use
+  `AddFontDefaultVector()` on 1.92 or newer (`AddFontDefault()` picks a bitmap or a scalable font from the size at that moment and logs an error when the
+  host's size changes it later; the template does this).
 - **Run it both ways** and test the logic without ImGui where you can (imweather keeps everything that is not drawing in a library with no
   ImGui in it, and tests that with no window).
 
 ## Skinning a command-line program
 
-A program that shows a command-line tool's work in ImGui (buttons and tables in place of typing) is built the same way, with the tool run
-by your program:
+A program that shows a command-line tool's work in ImGui (tables and buttons in place of typing) keeps the tool and the drawing apart. The
+worked example is **imnet** in the `imtools` repository (`~/source/imtools`, not yet published): the network as `ip` and `nmcli` print it, read-only.
+Its parts, in the order data travels (the first three have no ImGui in them, so tests run them with no screen):
 
-1. Run the tool as a child process on a pipe (or a pty if it insists on a terminal) in a worker thread; read what it prints there, and write
-   what the user did to it.
-2. Parse its output into plain data (structs, not text), under a mutex or through a queue, so `frame()` only reads data.
-3. Draw the data with stock widgets and, for anything of your own, theme colours; turn a click into the tool's command.
-4. If the tool can be asked for machine-readable output (`--json`, `-o`), ask for it; parse as little text as you can.
+1. **Run the program** (`common/command.cpp`, `run_command`). Give the program and its arguments as a list: no shell, so nothing printed or typed
+   can be taken for shell syntax. It sets `LC_ALL=C` (the words the tool prints must not change with the user's language, or the parser breaks on
+   a German machine), closes stdin, has a time limit and a cancel flag (the program is killed, so shutdown is quick), and caps what it keeps.
+   Exit code 127 means "could not be run": the tool is not installed.
+2. **Parse its output into plain data** (`imnet/net_data.cpp`: structs, no text). Ask for machine-readable output where the tool has it
+   (`ip -j`, `--json`, `-o`). Where it has none, use its terse mode with the fields named (`nmcli -t -f DEVICE,TYPE,STATE,CONNECTION`), so the
+   columns are yours and not the tool's default, and split with its escapes (`\:` inside a value). Skip a line that is not in the shape (a
+   warning); never let a stray line become a row. Take every field defensively: a missing key is an empty string, not a crash.
+3. **A worker thread makes a snapshot** (`imnet/net_source.cpp`). It runs the programs now and then (and when the user asks), builds one whole
+   `SNAPSHOT` struct that nothing changes afterwards, and swaps a `shared_ptr<const SNAPSHOT>` in under a mutex that is held for the swap and never
+   while a program runs. `frame()` copies the pointer and draws from it; it never waits for a program. Errors are data in the snapshot
+   (`IP_PROBLEM`, `NM_PROBLEM`: "nmcli: could not be run") that the window shows, so a missing tool, a stopped service or a hung program is a line
+   of text and not a frozen or crashed window. A destructor sets the stop flag under the lock, wakes the thread and joins.
+4. **Draw the snapshot** (`imnet/main.cpp`) with stock widgets (tables, tabs, buttons) and, for anything of your own, the host's colours by role.
+   `common/app_runner.cpp` is the shared part of every tool (the two ways of running, `--window`, `--no-aa`, `--help`, the font, the backdrop); a
+   tool is a class with `frame()` and a few options.
 
-This is the recommended shape, **not yet proven by a program**: the first one will show what is missing here, and this page should be
-corrected from it.
+Rules this taught:
+
+- **The window wakes by timer.** There is no call a thread can make to wake `WaitEvent` (the library has none), so the loop sleeps `idle_ms` (250) and
+  looks for a new snapshot; a frame identical to the last is not sent, so an idle tool costs the link nothing. In a window of its own the same
+  (`glfwWaitEventsTimeout`).
+- **Do not carry meaning by colour alone.** In corpo mode every host colour is one hue: imnet's "UP" (host green) and "DOWN" (host grey) both turn red.
+  The state is also the word. Use the host's role colours to make a thing easier to read, and a word or a mark to make it say something. A colour that
+  must mean something regardless (a problem) is your own literal colour (imnet's orange error line), which the theme does not touch.
+- **Read-only first.** A tool that only shows is safe to try anywhere. When a click must change something, the click puts a request in a queue that
+  the worker takes, runs the command there, and the result comes back as the next snapshot; ask first for anything that cannot be undone.
+- **A program of your own to stand in.** imnet takes `--ip PROGRAM --nmcli PROGRAM`, which the tests and the screen scripts point at scripts
+  that print fixed text. That tests the parsers on real-shaped text, the worker on success, on a missing program and on one that hangs, and gives
+  a picture with data in it on a machine with no network.
+- **Several small tools, one repository.** `imtools` keeps one copy of `imterm_remote/` and the shared runner, and one folder per tool. A single tool
+  can start from `template/` instead.
 
 ## What is in `imterm_remote/`
 
