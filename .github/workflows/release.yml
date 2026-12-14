@@ -1,6 +1,6 @@
 # Builds imterm for Windows (a portable zip and a Setup installer) and for Debian/Ubuntu (a .deb).
 #  - Run by hand (Actions > release > Run workflow): builds everything and keeps it as downloadable "artifacts" for a few days; nothing is published.
-#  - On a tag that starts with v (git tag v0.4.0-beta && git push origin v0.4.0-beta): the same, and then a DRAFT release is made with the
+#  - On a tag that starts with v (git tag v1.0.0 && git push origin v1.0.0): the same, and then a DRAFT release is made with the
 #    files attached.  A draft is seen only by you until you press "Publish release" on GitHub.
 name: release
 
@@ -102,5 +102,6 @@ jobs:
           cd files
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --prerelease \
+          PRE=""; case "$GITHUB_REF_NAME" in *-*) PRE="--prerelease";; esac      # a tag like v1.0.0-beta is a pre-release, v1.0.0 is not
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft $PRE \
             --title "imterm $GITHUB_REF_NAME" --generate-notes ./*

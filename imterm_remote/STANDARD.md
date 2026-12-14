@@ -55,7 +55,9 @@ back up. A change to the look is made in the host, and every program follows.
 - **Ending:** Ctrl+C or a closed console sets `QuitRequested()`; leave the loop, `Shutdown`, and the terminal is given back. A program that
   crashes cannot take the console down.
 - **Options for slow links:** a `--no-aa` style switch (antialiasing off sends about half the points) is worth having; see imweather.
-- **Fonts are yours.** Load your own; `ImGui_ImplImterm_Theme().FONT_SIZE` is the host's text size in pixels if you want to match it (0: none given).
+- **Fonts are yours, the size is the host's.** Load your own typeface (the font file is not handed down). `ImGui_ImplImterm_Theme().FONT_SIZE` is the host's
+  text size in pixels (0: none given); to match it with Dear ImGui 1.92 or newer, set `style.FontScaleMain = FONT_SIZE / your_font_pixels` in the style hook, as imweather
+  does (`run_inside` in its `main.cpp`). Older ImGui makes the font once, before the host has said anything, so it keeps its own size.
 - **Run it both ways** and test the logic without ImGui where you can (imweather keeps everything that is not drawing in a library with no
   ImGui in it, and tests that with no window).
 
