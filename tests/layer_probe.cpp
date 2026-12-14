@@ -1,6 +1,7 @@
 // A small ImGui app for the headless test of the ImGui layer: run in an imterm console, it draws a window with a button and a text box, and
 //  writes down (to the file named on its command line) what reached it.
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "imgui.h"
@@ -30,6 +31,11 @@ int main(int argc, char **argv)
   io.IniFilename = nullptr;
   io.Fonts->AddFontDefault();
   ImGui_ImplImterm_ClaimVerticalDrags(argc > 2);
+  ImGui_ImplImterm_SetStyleHook([](ImGuiStyle &Style) { Style.TabBorderSize = 9.0f; });     // (the app's own last word on its style)
+  if (std::getenv("PROBE_NOTHEME") != nullptr)
+  {
+    ImGui_ImplImterm_ApplyTheme(false);                       // (an app that keeps its own style)
+  }
   if (ImGui_ImplImterm_Init() == false)
   {
     std::fprintf(log, "init failed\n");
@@ -52,6 +58,7 @@ int main(int argc, char **argv)
   int last_w = 0;
   int last_h = 0;
   bool was_active = false;
+  uint32_t themes_seen = 0;
   while (ImGui_ImplImterm_QuitRequested() == false)
   {
     ImGui_ImplImterm_NewFrame();
@@ -62,6 +69,14 @@ int main(int argc, char **argv)
       last_w = (int)io.DisplaySize.x;
       last_h = (int)io.DisplaySize.y;
       std::fprintf(log, "size %dx%d\n", last_w, last_h);
+    }
+
+    if (ImGui_ImplImterm_ThemeChanges() != themes_seen)       // (what the console's theme did: the style it set, and the table for drawing)
+    {
+      themes_seen = ImGui_ImplImterm_ThemeChanges();
+      std::fprintf(log, "theme %u rounding=%.1f button=%08X standard=%08X hook=%.1f\n", (unsigned)themes_seen, (double)ImGui::GetStyle().FrameRounding,
+                   (unsigned)ImGui::ColorConvertFloat4ToU32(ImGui::GetStyle().Colors[ImGuiCol_Button]),
+                   (unsigned)ImGui_ImplImterm_Theme().color(imterm_theme::BASE_BLUE, imterm_theme::ROLE_STANDARD), (double)ImGui::GetStyle().TabBorderSize);
     }
 
     ImGui::SetNextWindowPos(ImVec2(0, 0));

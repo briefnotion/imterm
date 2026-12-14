@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "imterm_wire.h"
+#include "imterm_theme.h"
 
 using namespace imterm_wire;
 
@@ -117,6 +118,88 @@ int main()
     std::vector<uint8_t> random(5000);
     for (uint8_t &b : random) b = (uint8_t)rng();
     check(pack(T_FRAME, random) == wrap(T_FRAME, random), "pack: random bytes do not pack: sent as they are");
+  }
+
+  // The theme
+  {
+    using namespace imterm_theme;
+    THEME t;
+    t.SERIAL = 7;
+    t.FLAGS = FLAG_CORPO;
+    t.CORPO_BLEND = 0.5f;
+    t.CORPO_THEME = 0xFF0000FFu;
+    t.FONT_SIZE = 18.0f;
+    for (int i = 0; i < C_COUNT; i++) t.COLORS.push_back(0xFF000000u + (uint32_t)i * 977u);
+    for (int i = 0; i < N_COUNT; i++) t.NUMBERS.push_back((float)i * 0.5f);
+    t.BASES = BASE_COUNT;
+    t.ROLES_PER_BASE = ROLE_COUNT;
+    t.ROLES = default_roles();
+
+    const std::vector<uint8_t> bytes = encode_payload(t);
+    THEME back;
+    check(decode_payload(bytes.data(), bytes.size(), back) && back == t && back.SERIAL == 7, "theme: encodes and decodes to the same");
+    check(bytes.size() < 1000, "theme: a whole one is under a thousand bytes");
+    const std::string message = encode_message(t);
+    check(message.rfind("\x1b_It;", 0) == 0 && message.substr(message.size() - 2) == "\x1b\\" && message.size() < 1400 &&
+          message.find_first_of("\x1b", 1) == message.size() - 2, "theme: the message is ESC _ I t ; base64 ESC \\, of a size one write carries");
+    THEME from_text;
+    check(decode_base64(message.substr(5, message.size() - 7), from_text) && from_text == t, "theme: the base64 text decodes");
+
+    bool every_cut_refused = true;
+    for (size_t cut = 0; cut < bytes.size(); cut++)
+    {
+      THEME untouched;
+      untouched.FONT_SIZE = 99.0f;
+      every_cut_refused = every_cut_refused && decode_payload(bytes.data(), cut, untouched) == false && untouched.FONT_SIZE == 99.0f;
+    }
+    check(every_cut_refused, "theme: every shorter piece is refused, and what was there is left alone");
+    std::vector<uint8_t> longer = bytes;
+    longer.push_back(0);
+    check(decode_payload(longer.data(), longer.size(), back) == false, "theme: a byte too many is refused");
+
+    std::vector<uint8_t> bad = bytes;
+    bad[0] ^= 1;
+    check(decode_payload(bad.data(), bad.size(), back) == false, "theme: a wrong magic is refused");
+    bad = bytes;
+    bad[4] = 2;
+    check(decode_payload(bad.data(), bad.size(), back) == false, "theme: another format is refused");
+    bad = bytes;
+    const float nan = std::nanf("");
+    std::memcpy(&bad[16], &nan, 4);
+    check(decode_payload(bad.data(), bad.size(), back) == false, "theme: a number that is not a number is refused");
+    bad = bytes;
+    const uint32_t huge = 0x7FFFFFFFu;
+    std::memcpy(&bad[28], &huge, 4);                 // (the count of colours)
+    check(decode_payload(bad.data(), bad.size(), back) == false, "theme: a count that is far too big is refused");
+
+    // Older and newer: a list may be shorter (the rest is left as it was), and a theme with no table has no roles.
+    THEME shorter = t;
+    shorter.COLORS.resize(10);
+    shorter.NUMBERS.resize(5);
+    shorter.BASES = 0;
+    shorter.ROLES_PER_BASE = 0;
+    shorter.ROLES.clear();
+    const std::vector<uint8_t> short_bytes = encode_payload(shorter);
+    THEME short_back;
+    check(decode_payload(short_bytes.data(), short_bytes.size(), short_back) && short_back.COLORS.size() == 10 && short_back.has_roles() == false,
+          "theme: shorter lists and no table decode");
+    check(short_back.color(BASE_BLUE, ROLE_STANDARD, 0x12345678u) == 0x12345678u, "theme: no table: the fallback is given");
+    check(t.color(BASE_BLUE, ROLE_STANDARD) == default_roles()[(size_t)BASE_BLUE * ROLE_COUNT + ROLE_STANDARD] && t.color(99, 0, 5u) == 5u &&
+          t.color(0, 99, 6u) == 6u && t.color(-1, 0, 7u) == 7u, "theme: colour by base and role, and the fallback when out of range");
+    check(default_theme().has_roles() && default_theme().color(BASE_RED, ROLE_STANDARD) == color_32(1, 0, 0, 0.7f) &&
+          default_theme().color(BASE_BLACK, ROLE_TEXT) == color_32(0, 0, 0, 1), "theme: the default table is rasfled's normal colours");
+
+    // Rubbish, under the sanitizers: it may be refused or not, nothing may go outside
+    for (int round = 0; round < 20000; round++)
+    {
+      std::vector<uint8_t> junk = bytes;
+      const int hits = 1 + (int)(rng() % 6);
+      for (int h = 0; h < hits; h++) junk[rng() % junk.size()] = (uint8_t)rng();
+      if (rng() % 4 == 0) junk.resize(rng() % (junk.size() + 1));
+      THEME out;
+      decode_payload(junk.data(), junk.size(), out);
+    }
+    check(true, "theme: twenty thousand damaged themes, none went outside its room");
   }
 
   std::printf("%d wire checks, %d failed\n", CHECKS, FAILS);

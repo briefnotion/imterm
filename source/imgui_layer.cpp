@@ -193,6 +193,7 @@ void IMGUI_LAYER::handle_hello(const std::vector<uint8_t> &Bytes, pid_t Shell)
   IGNORING = false;
   GENERATION++;
   CLAIMS_VERTICAL = (flags & FLAG_CLAIMS_VERTICAL) != 0;
+  THEMED = (flags & FLAG_THEMED) != 0;
 
   // An app that says it runs here is believed only if there is such a process in the shell's own session (a pid that came over ssh
   //  means something else, or nothing, on this machine).

@@ -99,6 +99,30 @@ void windows(DEMO &Demo)
   ImGui::TextUnformatted("a picture, made in the program");
   ImGui::PlotLines("a plot", Demo.HISTORY.data(), (int)Demo.HISTORY.size(), 0, nullptr, 0.0f, 1.0f, ImVec2(0, 60));
 
+  // The console's theme for the app's own drawing: one swatch for each role of a few base colours, as the host has them now (they fade with it).
+  //  The same call in its own window gives rasfled's normal colours.
+  ImGui::SeparatorText(ImGui_ImplImterm_ThemeReceived() ? "colours from the console's theme" : "colours (no theme from a console: the defaults)");
+  {
+    using namespace imterm_theme;
+    const THEME &theme = ImGui_ImplImterm_Theme();
+    static const int BASES[] = {BASE_WHITE, BASE_RED, BASE_ORANGE, BASE_YELLOW, BASE_GREEN, BASE_CYAN, BASE_BLUE, BASE_PURPLE};
+    for (int base : BASES)
+    {
+      for (int role = ROLE_BACKGROUND; role <= ROLE_ACTIVE; role++)
+      {
+        if (role == ROLE_STANDARD_V)
+        {
+          continue;
+        }
+        ImGui::PushID(base * 16 + role);
+        ImGui::ColorButton("##swatch", ImColor(theme.color(base, role)), ImGuiColorEditFlags_AlphaPreview | ImGuiColorEditFlags_NoTooltip, ImVec2(22, 14));
+        ImGui::PopID();
+        ImGui::SameLine(0.0f, 2.0f);
+      }
+      ImGui::NewLine();
+    }
+  }
+
   ImGui::SeparatorText("what it did");
   for (const std::string &line : Demo.LOG)
   {
@@ -217,6 +241,10 @@ int main(int argc, char **argv)
     if (std::strcmp(argv[i], "--window") == 0)
     {
       want_window = true;
+    }
+    else if (std::strcmp(argv[i], "--no-theme") == 0)
+    {
+      ImGui_ImplImterm_ApplyTheme(false);           // (keeps its own style; the console then recolours it in corpo mode)
     }
   }
 

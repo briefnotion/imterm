@@ -17,6 +17,7 @@
 #include "imgui_internal.h"
 #include "../source/system.h"
 #include "../source/command_line.h"
+#include "../imterm_remote/imterm_theme.h"
 #include "../source/screen4.h"
 #include "../source/widgets_terminal.h"
 #include "imterm_wire.h"
@@ -1745,6 +1746,67 @@ int main()
   }
 
 
+  // ---- The theme and ImGui's style: a style to a theme and back keeps every colour and number the theme holds.
+  {
+    ImGuiStyle from;
+    from.Colors[ImGuiCol_Button] = ImVec4(0.2f, 0.4f, 0.6f, 0.8f);
+    from.Colors[ImGuiCol_Text] = ImVec4(1.0f, 1.0f, 0.0f, 1.0f);
+    from.FrameRounding = 9.0f;
+    from.ScrollbarSize = 22.0f;
+    from.ItemSpacing = ImVec2(3.0f, 7.0f);
+    from.AntiAliasedLines = false;
+    const imterm_theme::THEME theme = imterm_theme::from_style(from);
+    check(theme.COLORS.size() == (size_t)imterm_theme::C_COUNT && theme.NUMBERS.size() == (size_t)imterm_theme::N_COUNT, "theme: a style gives every colour and number");
+    ImGuiStyle to;
+    imterm_theme::apply_style(theme, to);
+    check(ImGui::ColorConvertFloat4ToU32(to.Colors[ImGuiCol_Button]) == ImGui::ColorConvertFloat4ToU32(from.Colors[ImGuiCol_Button]) &&
+          ImGui::ColorConvertFloat4ToU32(to.Colors[ImGuiCol_Text]) == ImGui::ColorConvertFloat4ToU32(from.Colors[ImGuiCol_Text]) &&
+          to.FrameRounding == 9.0f && to.ScrollbarSize == 22.0f && to.ItemSpacing.x == 3.0f && to.ItemSpacing.y == 7.0f && to.AntiAliasedLines == false,
+          "theme: applied to another style, colours and numbers come out the same");
+    int differ = 0;
+    for (int slot = 0; slot < ImGuiCol_COUNT; slot++)
+    {
+      bool ours = false;
+      for (int id = 0; id < imterm_theme::C_COUNT; id++) ours = ours || imterm_theme::imgui_slot(id) == slot;
+      if (ours && ImGui::ColorConvertFloat4ToU32(to.Colors[slot]) != ImGui::ColorConvertFloat4ToU32(from.Colors[slot])) differ++;
+    }
+    check(differ == 0, "theme: every colour slot the theme holds came out the same");
+
+    // The app's corpo colours are the host's own arithmetic: the same as corpo_color (the host's letters) for every colour and blend.
+    {
+      bool same = true;
+      for (int blend_step = 0; blend_step <= 4 && same; blend_step++)
+      {
+        CORPO_PALETTE palette;
+        palette.THEME = IM_COL32(200, 30, 60, 255);
+        palette.WHITE = IM_COL32(250, 250, 240, 255);
+        palette.BLEND = (float)blend_step / 4.0f;
+        for (uint32_t r = 0; r < 256 && same; r += 15)
+          for (uint32_t g = 0; g < 256 && same; g += 17)
+            for (uint32_t b = 0; b < 256 && same; b += 51)
+            {
+              const uint32_t color = r | (g << 8) | (b << 16) | 0x80000000u;      // (half opaque: the opacity is kept)
+              const uint32_t host = (corpo_color(color, palette) & 0x00FFFFFFu) | (color & 0xFF000000u);
+              same = same && imterm_theme::corpo::map(color, palette.THEME, palette.WHITE, palette.BLEND) == host;
+            }
+      }
+      check(same, "theme: an app's corpo colour is the same as the host's, for every colour and blend");
+      imterm_theme::THEME corpo = imterm_theme::default_theme();
+      corpo.CORPO_BLEND = 1.0f;
+      corpo.CORPO_THEME = IM_COL32(200, 30, 60, 255);
+      check(corpo.corpo_colour(IM_COL32(10, 200, 10, 255)) != IM_COL32(10, 200, 10, 255) && imterm_theme::default_theme().corpo_colour(IM_COL32(10, 200, 10, 255)) == IM_COL32(10, 200, 10, 255),
+            "theme: corpo_colour changes a colour in corpo mode and leaves it alone otherwise");
+    }
+
+    imterm_theme::THEME wild = theme;
+    wild.NUMBERS[imterm_theme::N_FRAME_ROUNDING] = 1.0e9f;
+    wild.NUMBERS[imterm_theme::N_ALPHA] = -3.0f;
+    wild.NUMBERS[imterm_theme::N_CURVE_TESSELLATION_TOL] = 0.0f;
+    ImGuiStyle limited;
+    imterm_theme::apply_style(wild, limited);
+    check(limited.FrameRounding <= 512.0f && limited.Alpha >= 0.2f && limited.CurveTessellationTol > 0.0f, "theme: numbers are limited to what ImGui can live with");
+  }
+
   // ---- An ImGui app really running in the console (tests/layer_probe.cpp, built with the library): drawn, and the pointer and keys reach it.
   if (getenv("LAYER_PROBE") != nullptr)
   {
@@ -1755,6 +1817,19 @@ int main()
     fake.UPDATE = [](uint64_t, int, int, int, int, const uint8_t *) {};
     fake.DESTROY = [](uint64_t) {};
     SCREEN.set_layer_textures(fake);
+
+    // The look the program hands down: a distinctive style and table, so that what reaches the app can be told from its own.
+    imterm_theme::THEME handed_down;
+    handed_down.COLORS.assign(imterm_theme::C_COUNT, 0xFF112233u);
+    handed_down.COLORS[imterm_theme::C_BUTTON] = 0xFF445566u;
+    handed_down.NUMBERS.assign(imterm_theme::N_COUNT, 3.0f);
+    handed_down.NUMBERS[imterm_theme::N_FRAME_ROUNDING] = 11.0f;
+    handed_down.NUMBERS[imterm_theme::N_ALPHA] = 1.0f;
+    handed_down.BASES = imterm_theme::BASE_COUNT;
+    handed_down.ROLES_PER_BASE = imterm_theme::ROLE_COUNT;
+    handed_down.ROLES = imterm_theme::default_roles();
+    handed_down.ROLES[(size_t)imterm_theme::BASE_BLUE * imterm_theme::ROLE_COUNT + imterm_theme::ROLE_STANDARD] = 0xFFAABBCCu;
+    SCREEN.set_theme(handed_down);
 
     const char *tmp = getenv("TMPDIR");
     const std::string log_file = std::string(tmp != nullptr && *tmp != '\0' ? tmp : "/tmp") + "/imterm_test/probe.log";
@@ -1787,6 +1862,24 @@ int main()
     check(log_text().find("started") != std::string::npos, "app: it found it was inside imterm and started");
     check(log_text().find("size ") != std::string::npos && log_text().find("size 0x") == std::string::npos, "app: it was told how big its window is");
     check(made >= 2, "app: its font texture and its own picture were made on this side");
+
+    // The theme: told before the first frame, set as the app's style, and its table there for the app's own drawing.
+    check(log_text().find("theme 1 rounding=11.0 button=FF445566 standard=FFAABBCC hook=9.0") != std::string::npos,
+          "theme: the app's style and its table of colours were set from the console's, before its first frame, and its own hook had the last word");
+    {
+      imterm_theme::THEME changed = handed_down;
+      changed.NUMBERS[imterm_theme::N_FRAME_ROUNDING] = 5.0f;
+      changed.COLORS[imterm_theme::C_BUTTON] = 0xFF778899u;
+      changed.ROLES[(size_t)imterm_theme::BASE_BLUE * imterm_theme::ROLE_COUNT + imterm_theme::ROLE_STANDARD] = 0xFF010203u;
+      SCREEN.set_theme(changed);
+      frames(15, 30);
+      check(log_text().find("theme 2 rounding=5.0 button=FF778899 standard=FF010203 hook=9.0") != std::string::npos,
+            "theme: a change reaches the app that is running");
+      const int told = count_of("theme ");
+      SCREEN.set_theme(changed);                     // (the same again)
+      frames(10, 30);
+      check(count_of("theme ") == told, "theme: the same theme again is not sent");
+    }
 
     // The window changing size: the app is told.
     {

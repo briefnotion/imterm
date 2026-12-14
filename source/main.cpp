@@ -31,6 +31,7 @@
 #include "screen4_helper.h"
 #include "widgets_terminal.h"
 #include "command_line.h"
+#include "theme_build.h"
 #include "font_files.h"
 
 #ifdef _WIN32
@@ -366,6 +367,13 @@ int main(int argc, char **argv)
 
   TERMINAL_SCREEN terminal_screen;
 
+  // The look handed down to the ImGui apps that run in a console: the style and colours just set, again whenever they change.
+  const auto share_theme = [&]()
+  {
+    terminal_screen.set_theme(make_theme(sdSysData.PANEL_CONTROL.COLOR_SELECT, ImGui::GetStyle(), CONSOLE_FONT_SIZE));
+  };
+  share_theme();
+
   // The radial menu's items are kept in $XDG_CONFIG_HOME/imterm/radial_menu.json (or ~/.config/imterm/radial_menu.json); on Windows,
   //  in %APPDATA%\imterm\radial_menu.json.
   {
@@ -509,6 +517,7 @@ int main(int argc, char **argv)
     if (sdSysData.PANEL_CONTROL.COLOR_SELECT.neo_color_is_changing())      // (as SCREEN4::draw does)
     {
       screen4.set_screen_default_colors(sdSysData);
+      share_theme();
     }
 
     ImGui_ImplOpenGL3_NewFrame();

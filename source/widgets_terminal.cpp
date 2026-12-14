@@ -722,6 +722,7 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
 
         // An ImGui app is showing: its frame takes the place of the text (see imgui_layer.h).
         layer_textures(Term);
+        layer_tell_theme(Term);
         layer_tell_size(Term, ImVec2(cell_width * term_cols, font_height * term_rows), cell_width, font_height);
         const bool layer_shown = Term.imgui_layer().active();
         if (layer_shown)
@@ -874,8 +875,29 @@ void TERMINAL_SCREEN::draw_layer(ImDrawList *List, TERMINAL &Term, const imterm_
   const std::unordered_map<uint32_t, uint64_t> &handles = Term.imgui_layer().HANDLES;
   const ImVec2 far_corner = ImVec2(Origin.x + Size.x, Origin.y + Size.y);
 
+  // An app that knows nothing of the theme is shown in corpo mode's colours as far as the fade has got (as the text's letters are): every colour
+  //  it draws with is moved onto the corpo scale, keeping its opacity.  (Pictures are not touched.)  An app that takes the theme is left alone.
+  const bool recolour = CORPO.BLEND > 0.0f && Term.imgui_layer().themed() == false;
+  ImU32 last_from = 0;
+  ImU32 last_to = 0;
+  bool have_last = false;
+  const auto corpo_of = [&](ImU32 Color) -> ImU32
+  {
+    if (recolour == false)
+    {
+      return Color;
+    }
+    if (have_last == false || Color != last_from)
+    {
+      last_from = Color;
+      last_to = (corpo_color(Color, CORPO) & 0x00FFFFFFu) | (Color & 0xFF000000u);
+      have_last = true;
+    }
+    return last_to;
+  };
+
   List->PushClipRect(Origin, far_corner, true);
-  List->AddRectFilled(Origin, far_corner, Frame.CLEAR);
+  List->AddRectFilled(Origin, far_corner, corpo_of(Frame.CLEAR));
 
   for (const imterm_wire::COMMAND &command : Frame.COMMANDS)
   {
@@ -908,7 +930,7 @@ void TERMINAL_SCREEN::draw_layer(ImDrawList *List, TERMINAL &Term, const imterm_
     for (uint32_t v = command.VERTEX_FIRST; v < command.VERTEX_FIRST + command.VERTEX_COUNT; v++)
     {
       const imterm_wire::VERTEX &vertex = Frame.VERTICES[v];
-      List->PrimWriteVtx(ImVec2(Origin.x + vertex.X, Origin.y + vertex.Y), ImVec2(vertex.U, vertex.V), vertex.COLOR);
+      List->PrimWriteVtx(ImVec2(Origin.x + vertex.X, Origin.y + vertex.Y), ImVec2(vertex.U, vertex.V), corpo_of(vertex.COLOR));
     }
     for (uint32_t i = command.INDEX_FIRST; i < command.INDEX_FIRST + command.INDEX_COUNT; i++)
     {
@@ -924,6 +946,52 @@ void TERMINAL_SCREEN::draw_layer(ImDrawList *List, TERMINAL &Term, const imterm_
   }
 
   List->PopClipRect();
+}
+
+void TERMINAL_SCREEN::set_theme(const imterm_theme::THEME &Theme)
+{
+  if (THEME_SET && Theme == THEME_CURRENT)
+  {
+    return;
+  }
+  THEME_CURRENT = Theme;
+  THEME_SET = true;
+  THEME_REVISION++;
+}
+
+void TERMINAL_SCREEN::layer_tell_theme(TERMINAL &Term)
+{
+  IMGUI_LAYER &layer = Term.imgui_layer();
+  IMGUI_LAYER::POINTER_STATE &state = layer.POINTER;
+  const uint32_t generation = layer.GENERATION.load();
+  if (THEME_SET == false || generation == 0)
+  {
+    return;                                           // (nothing to tell, or no app has said hello)
+  }
+
+  // The message: the theme with the corpo state as the screen has it now.  Made again only when one of them changed.
+  if (THEME_MESSAGE_REVISION != THEME_REVISION || THEME_MESSAGE_BLEND != CORPO.BLEND || THEME_MESSAGE_CORPO_THEME != CORPO.THEME ||
+      THEME_MESSAGE.empty())
+  {
+    imterm_theme::THEME theme = THEME_CURRENT;
+    theme.FLAGS = (theme.FLAGS & ~imterm_theme::FLAG_CORPO) | (CORPO.BLEND > 0.0f ? imterm_theme::FLAG_CORPO : 0);
+    theme.CORPO_BLEND = CORPO.BLEND;
+    theme.CORPO_THEME = CORPO.THEME;
+    theme.SERIAL = ++THEME_MESSAGE_ID;
+    THEME_MESSAGE = imterm_theme::encode_message(theme);
+    THEME_MESSAGE_REVISION = THEME_REVISION;
+    THEME_MESSAGE_BLEND = CORPO.BLEND;
+    THEME_MESSAGE_CORPO_THEME = CORPO.THEME;
+  }
+
+  if (generation != state.TOLD_THEME_GENERATION || THEME_MESSAGE_ID != state.TOLD_THEME_ID)
+  {
+    if (Term.send_event(THEME_MESSAGE))
+    {
+      state.TOLD_THEME_GENERATION = generation;       // (not marked when it did not go: it is tried again next frame)
+      state.TOLD_THEME_ID = THEME_MESSAGE_ID;
+    }
+  }
 }
 
 void TERMINAL_SCREEN::layer_tell_size(TERMINAL &Term, ImVec2 Size, float Cell_W, float Cell_H)

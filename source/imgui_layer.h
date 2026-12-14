@@ -84,6 +84,9 @@ class IMGUI_LAYER
   // What the app said in its hello: whether it takes vertical drags itself.
   bool claims_vertical() const { return CLAIMS_VERTICAL.load(); }
 
+  // Whether the app takes the console's theme (imterm_theme.h): if not, the console recolours what it draws in corpo mode.
+  bool themed() const { return THEMED.load(); }
+
   // The user's way out: the app is let go of (what it sends is ignored until it says hello again).
   void leave();
 
@@ -106,6 +109,8 @@ class IMGUI_LAYER
     int TOLD_H = 0;
     int TOLD_CELL_W = 0;
     int TOLD_CELL_H = 0;
+    uint32_t TOLD_THEME_GENERATION = 0;   // the theme the app was last told, and for which app
+    uint32_t TOLD_THEME_ID = 0;
   };
   POINTER_STATE POINTER;
 
@@ -135,6 +140,7 @@ class IMGUI_LAYER
 
   std::atomic<bool> ACTIVE {false};
   std::atomic<bool> CLAIMS_VERTICAL {false};
+  std::atomic<bool> THEMED {false};
   std::atomic<bool> IGNORING {false};                         // the user let go of the app: nothing it sends counts until a hello
   std::chrono::steady_clock::time_point LAST_HEARD = std::chrono::steady_clock::now();
   std::atomic<pid_t> APP_PID {-1};                            // the app, when it runs on this machine and in this console

@@ -39,6 +39,7 @@
 #include "radial_config.h"
 #include "radial_editor.h"
 #include "imgui_layer.h"
+#include "imterm_theme.h"
 
 // IMGui Includes
 #include "imgui.h"
@@ -138,6 +139,16 @@ class TERMINAL_SCREEN
   };
   std::vector<MENU_TARGET> MENU_TARGETS;
   LAYER_TEXTURES LAYER_HOOKS;
+
+  // The theme the program gives its apps (imterm_theme.h), and the message made of it (with the corpo state) that each app is told.
+  imterm_theme::THEME THEME_CURRENT;
+  bool THEME_SET = false;
+  uint32_t THEME_REVISION = 0;                      // counts the changes of THEME_CURRENT
+  std::string THEME_MESSAGE;                        // the theme as the apps are told it
+  uint32_t THEME_MESSAGE_ID = 0;                    // which message it is (counts)
+  uint32_t THEME_MESSAGE_REVISION = 0;              // what it was made from
+  float THEME_MESSAGE_BLEND = -1.0f;
+  uint32_t THEME_MESSAGE_CORPO_THEME = 0;
   int menu_target(MENU_TARGET::DO What, const std::vector<int> &Path);
   std::vector<RADIAL_ITEM> menu_list(TERMINAL &Term, const std::vector<MENU_ENTRY> &Items, const std::vector<int> &Parent);
   std::vector<RADIAL_ACTION_INFO> action_infos() const;
@@ -150,6 +161,7 @@ class TERMINAL_SCREEN
   void layer_textures(TERMINAL &Term);              // Do the texture work that is waiting.
   void layer_release(TERMINAL &Term);               // The console is going: let go of its textures.
   void draw_layer(ImDrawList *List, TERMINAL &Term, const imterm_wire::FRAME &Frame, ImVec2 Origin, ImVec2 Size);
+  void layer_tell_theme(TERMINAL &Term);            // The theme, when it changed (or the app is new).  Before the size, so the first frame has it.
   void layer_tell_size(TERMINAL &Term, ImVec2 Size, float Cell_W, float Cell_H);     // How big its window is, when that changed (or the app is new).
   void layer_pointer(system_data &sdSysData, TERMINAL &Term, bool Hovered, bool Active);   // The pointer while an app is showing.
 
@@ -238,6 +250,11 @@ class TERMINAL_SCREEN
 
   // The graphics for an ImGui app running in a console (see LAYER_TEXTURES above).  Before one runs.
   void set_layer_textures(LAYER_TEXTURES Hooks) { LAYER_HOOKS = std::move(Hooks); }
+
+  // The look the program hands down to the apps that run in its consoles (see imterm_theme.h): its style and colours.  Call it whenever they
+  //  change (rasfled: where it sets its screen colours); one that is the same as the last is ignored.  Every app is told, and told again when
+  //  it changes.  Not called: apps keep their own.
+  void set_theme(const imterm_theme::THEME &Theme);
 
   // Where the text (and an ImGui app's window) starts on the screen, as of the last frame.
   ImVec2 text_origin() const { return TEXT_ORIGIN; }

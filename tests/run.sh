@@ -14,6 +14,8 @@ g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 # The ImGui app the layer tests run in the console: the library and a small program, built against the same ImGui.
 g++ -std=c++20 -O1 -Wall -Wextra -Werror -I"$IM" -I"$HERE/../imterm_remote" "$HERE/layer_probe.cpp" "$HERE/../imterm_remote/imgui_impl_imterm.cpp" \
     "$IM"/imgui.cpp "$IM"/imgui_draw.cpp "$IM"/imgui_tables.cpp "$IM"/imgui_widgets.cpp -o "$OUT/layer_probe"
+# The starting point for new apps must keep compiling.
+g++ -std=c++17 -Wall -Wextra -Werror -I"$IM" -I"$IM/backends" -I"$HERE/../imterm_remote" -fsyntax-only "$HERE/../imterm_remote/template/main.cpp"
 export RELAY="$HERE/relay.py"
 export LAYER_PROBE="$OUT/layer_probe"
 timeout 600 "$OUT/headless_test" 2>&1 | grep -v "^\[DEBUG\]"

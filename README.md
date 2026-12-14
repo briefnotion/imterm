@@ -145,9 +145,10 @@ within half a second, or the press is a long one and brings up the menu.  These 
 | `source/gesture.h` | new, goes with the widget | `POINTER_GESTURE`: tap, long press, swipe or drag |
 | `source/animate.h` | new, goes with the widget | `ANIMATE_VALUE`: a number that moves to a new value over a set time, "whoosh and stop" or straight, timed by the clock.  Anything can use it |
 | `source/imgui_layer.cpp`, `.h` | new, goes with the widget | `IMGUI_LAYER`: what an ImGui app sends (see "The ImGui layer"): decoded and checked off the main thread, handed over as a finished frame |
-| `imterm_remote/` | new, **MIT** (own `LICENSE`) | what an ImGui app links to draw in imterm: `imgui_impl_imterm.*` (the backend) and `imterm_wire.h` (the format, base64, LZ4; shared with the host) |
+| `imterm_remote/` | new, **MIT** (own `LICENSE`) | what an ImGui app links to draw in imterm: `imgui_impl_imterm.*` (the backend), `imterm_wire.h` (the format, base64, LZ4; shared with the host), `imterm_theme.h` (the look handed down: format and functions, shared with the host), `STANDARD.md` (how to make an app) and `template/` (its starting point) |
 | `tools/` | new | `imgui_demo.cpp` (a small demo app: runs in imterm or in a window of its own), `imterm_layer_send.cpp` (sends a canned frame), `build_demo.sh` |
 | `source/widgets_terminal.cpp`, `.h` | shared with rasfled2 | the ImGui widget: one entry (`display`), the consoles, gestures, layered drawing.  Written to be copied into rasfled2 as it is |
+| `source/theme_build.h` | new, goes with the widget | `make_theme`: the theme made from the program's ImGui style and rasfled's colour classes (the same in rasfled and here) |
 | `source/cell_colors.h`, `corpo_colors.h` | new, goes with the widget | what color each cell is drawn in, and the corpo mode scale |
 | `source/screen4.cpp`, `.h` | rasfled2 | the colors of windows, panels and buttons.  imterm only: rasfled has its own |
 | `source/system.h`, `widgets.h`, `screen4_helper.*` | small stand-ins | what the widget uses, same names as rasfled (the consoles are the list `TERMINAL_THREADS`) |
@@ -321,8 +322,22 @@ window.  Tests send an app through a relay that cuts the bytes into small pieces
 for ssh; **a real ssh, a real network, a touchscreen and the Pi were not tried**.  Things between the app and imterm (tmux, vtmux) must pass
 DCS and APC strings through; they are not asked to here.
 
-Colours are baked into what the app draws, so Corpo mode does not recolour an app.  This costs the engine nothing: DCS `i` and the APC question are
-the only parser changes (marked `imterm:`), and they are not passed on at all until a console turns the layer on.
+**The look is handed down (the theme).**  The program that holds the console (rasfled, or imterm standing alone) owns the look.  It makes a
+*theme*, `imterm_remote/imterm_theme.h`, from ImGui's style it has set (every colour slot and the sizes: rounding, borders, padding, scrollbar,
+tessellation) and its colour roles (for each of rasfled's base colours, the colours for text, background, dim, standard, standard_v, hovered and
+active, as they are this moment, so they fade), with the corpo state and its text size, and gives it to the screen with
+`TERMINAL_SCREEN::set_theme` whenever the colours change (`theme_build.h` makes it from rasfled's colour classes; `main.cpp` here and
+`SCREEN4::share_theme` in rasfled call it).  The console sends it to every app that has said hello, before the window's size and again on every
+change, as `ESC _ I t ; <base64> ESC \` (about 900 bytes, only when it differs from the last).  The library sets the app's ImGui style from it
+at the start of the next frame, so every stock widget has the host's look and fades with it; the app's own drawing asks
+`ImGui_ImplImterm_Theme().color(base, role)` or `.corpo_colour(c)` (corpo mode's scale, the same arithmetic as the console's letters).  An app that
+sets `ImGui_ImplImterm_ApplyTheme(false)`, or was built before, is not left out: its hello lacks the `themed` flag, and the console recolours
+what it draws as corpo mode fades in (every colour moved onto the corpo scale, opacity kept, pictures untouched).  So: host to console to app, one
+way down.  The sizes in a theme are the host's own pixels, for its own screen.  Making a program for this, from a template, with the rules, is in
+`imterm_remote/STANDARD.md`.
+
+This costs the engine nothing: DCS `i` and the APC question are the only parser changes (marked `imterm:`), and they are not passed on at all
+until a console turns the layer on.
 
 ## Scrollback and resizing
 
