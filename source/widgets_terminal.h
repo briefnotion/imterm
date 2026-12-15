@@ -140,6 +140,7 @@ class TERMINAL_SCREEN
   };
   std::vector<MENU_TARGET> MENU_TARGETS;
   LAYER_TEXTURES LAYER_HOOKS;
+  std::vector<vtmux::Tile> PICTURE_ROW;             // (scratch: one row of pictures)
 
   // The theme the program gives its apps (imterm_theme.h), and the message made of it (with the corpo state) that each app is told.
   imterm_theme::THEME THEME_CURRENT;
@@ -161,6 +162,8 @@ class TERMINAL_SCREEN
   // An ImGui app in a console (imgui_layer.h): its textures are made here, where the graphics are, and its frame is drawn in place of the text.
   void layer_textures(TERMINAL &Term);              // Do the texture work that is waiting.
   void layer_release(TERMINAL &Term);               // The console is going: let go of its textures.
+  // Sixel pictures (the engine keeps them; they are textures made here, where the graphics are).  Both with the screen locked.
+  void draw_pictures(TERMINAL &Term, ImDrawList *List, ImVec2 Origin, float Cell_W, float Cell_H, int Rows);
   void draw_layer(ImDrawList *List, TERMINAL &Term, const imterm_wire::FRAME &Frame, ImVec2 Origin, ImVec2 Size);
   void layer_tell_theme(TERMINAL &Term);            // The theme, when it changed (or the app is new).  Before the size, so the first frame has it.
   void layer_tell_size(TERMINAL &Term, ImVec2 Size, float Cell_W, float Cell_H);     // How big its window is, when that changed (or the app is new).

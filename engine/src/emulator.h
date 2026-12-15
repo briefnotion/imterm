@@ -88,6 +88,11 @@ public:
     // A program asked how big the window (CSI 14 t) or a cell (CSI 16 t) is, and was told: the grid and the cell size it now believes in.
     // A program that asks once and then lays out its pictures by what it was told keeps using these numbers, whatever happens to the window.
     virtual void window_reported(int cols, int rows, int cell_w, int cell_h) { (void)cols; (void)rows; (void)cell_w; (void)cell_h; }
+    // imterm: a Sixel picture is about to be decoded, which can take a long time and needs nothing of the screen: the host may let others use the
+    // screen meanwhile (decoding_ends takes it back, before the emulator touches the screen again).  The emulator keeps nothing it needs across
+    // the pair except the picture itself.
+    virtual void decoding_begins() {}
+    virtual void decoding_ends() {}
 };
 
 struct RegisSurface;                           // the ReGIS reader's state and the pixels it draws (emulator.cpp)
@@ -173,12 +178,18 @@ public:
     bool has_pictures() const { return pictures_.allocated(use_alt_ ? 1 : 0); }       // false: no cell has a piece (true: some might)
     Tile picture_tile(int row, int col) const { return pictures_.tile(use_alt_ ? 1 : 0, row, col); }
     // Lines of the scrollback have their pieces too: the line has none if this is empty, else one tile for every column.
-    const std::vector<Tile>& scrollback_tiles(size_t i) const { return pictures_.history(i); }
+    const std::vector<Tile>& scrollback_tiles(size_t i) const {
+        static const std::vector<Tile> none;                    // imterm: a line the layer does not know is a line without pieces
+        return i < pictures_.history_size() ? pictures_.history(i) : none;
+    }
     // The picture a tile belongs to (null if it was forgotten to make room).
     std::shared_ptr<const vtscreen::Raster> picture(uint32_t id) const {
         const Pictures::Image* im = pictures_.image(id);
         return im ? im->raster : nullptr;
     }
+    // imterm: a picture's pixels, for the host to make a texture of: RGBA, w x h, row by row.  Keep holds them for as long as the host keeps it.
+    //  False if the picture was forgotten to make room.
+    bool picture_pixels(uint32_t id, int& w, int& h, const uint8_t*& rgba, std::shared_ptr<const void>& keep) const;
     size_t picture_bytes() const { return pictures_.bytes(); }
     size_t picture_count() const { return pictures_.image_count(); }
     void set_picture_budget(size_t bytes) { pictures_.set_budget(bytes); }

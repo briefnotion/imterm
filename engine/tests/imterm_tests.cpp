@@ -49,6 +49,8 @@ struct Spy : EmulatorListener {
     void layer_query() override { events.push_back("query"); }
     void screen_cleared() override { events.push_back("cleared"); }
     void screen_reset() override { events.push_back("reset"); }
+    void decoding_begins() override { events.push_back("decoding"); }
+    void decoding_ends() override { events.push_back("decoded"); }
     void window_reported(int cols, int rows, int cw, int ch) override {
         events.push_back("reported " + std::to_string(cols) + "x" + std::to_string(rows) + " cell " + std::to_string(cw) + "x" + std::to_string(ch));
     }
@@ -231,6 +233,36 @@ int main() {
         CHECK(!any_regis);
         e.feed("\x1b[c");
         CHECK_EQ(e.take_reply(), std::string("\x1b[?1;2c"));
+    }
+
+    {   // a Sixel picture: the listener hears when the decoding starts and ends (it may free the screen meanwhile), and the pixels can be had
+        Emulator e(6, 20);
+        Spy spy;
+        e.set_listener(&spy);
+        e.set_graphics(8, 16, true);
+        e.feed("\x1b[c");
+        CHECK_EQ(e.take_reply(), std::string("\x1b[?1;2;3;4c"));                       // (Sixel is in the answer when it is on)
+        e.feed("\x1bPq#0;2;100;0;0#0!10~-#0!10~\x1b\\");                               // 10 wide, 12 high: 2 cells wide, 1 high, red
+        CHECK_EQ(spy.events.size(), (size_t)2);
+        CHECK_EQ(spy.events[0], std::string("decoding"));
+        CHECK_EQ(spy.events[1], std::string("decoded"));
+        const Tile t = e.picture_tile(0, 1);
+        CHECK(!t.empty() && t.col == 1 && t.row == 0);
+        int w = 0, h = 0;
+        const uint8_t* rgba = nullptr;
+        std::shared_ptr<const void> keep;
+        CHECK(e.picture_pixels(t.image, w, h, rgba, keep));
+        CHECK(w == 10 && h == 12 && rgba[0] == 255 && rgba[1] == 0 && rgba[2] == 0 && rgba[3] == 255);
+        CHECK(!e.picture_pixels(t.image + 100, w, h, rgba, keep));                   // (no such picture)
+        CHECK(e.scrollback_tiles(7).empty());                                          // (a line it does not know has no pieces)
+
+        spy.events.clear();
+        e.feed("\x1bPq\x1b\\");                                                       // nothing in it: still a matching pair
+        CHECK(spy.events.empty() || (spy.events.size() == 2 && spy.events[0] == "decoding" && spy.events[1] == "decoded"));
+        spy.events.clear();
+        e.set_graphics(8, 16, false);
+        e.feed("\x1bPq#0;2;100;0;0#0!10~\x1b\\");
+        CHECK(spy.events.empty());                                                     // Sixel off: not decoded, the listener hears nothing
     }
 
     if (failures == 0) std::printf("all imterm engine tests passed\n");

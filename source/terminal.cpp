@@ -95,17 +95,25 @@ void TERMINAL::tell_size()
   int cell_w = 0;
   int cell_h = 0;
   plot_cell_size(cell_w, cell_h);
+  const int plot_w = cell_w;
+  const int plot_h = cell_h;
 
-  // What programs are told about the cells and the window (CSI 14, 16, 18 t, and DA1 naming ReGIS).
-  EMU.set_graphics(cell_w, cell_h, false);
+  // What programs are told about the cells and the window (CSI 14, 16, 18 t, and DA1 naming ReGIS, and Sixel).  With Sixel on it is the
+  //  real size of a cell, whole pixels: a picture made for it then fits its cells.  (Sixel off: the ReGIS screen's cell, as before.)
+  if (SIXEL)
+  {
+    cell_w = std::max(1, (int)std::lround(CELL_REAL_W > 1.0f ? (double)CELL_REAL_W : 10.0));
+    cell_h = std::max(1, (int)std::lround(CELL_REAL_H > 1.0f ? (double)CELL_REAL_H : 18.0));
+  }
+  EMU.set_graphics(cell_w, cell_h, SIXEL);
 
-  // Until a program asks what the window is, the ReGIS plane is the grid.
+  // Until a program asks what the window is, the ReGIS plane is the grid (a ReGIS screen's cell, not the real one).
   if (PLANE_TOLD == false)
   {
     PLANE_COLS = EMU.cols();
     PLANE_ROWS = EMU.rows();
-    PLANE_CELL_W = cell_w;
-    PLANE_CELL_H = cell_h;
+    PLANE_CELL_W = plot_w;
+    PLANE_CELL_H = plot_h;
   }
   follow_plane();
 
@@ -116,6 +124,78 @@ void TERMINAL::tell_size()
   {
     os_set_size(EMU.cols(), EMU.rows(), cell_w, cell_h);
   }
+}
+
+void TERMINAL::set_sixel(bool On)
+{
+  const std::unique_lock<std::mutex> lock = lock_screen();
+  if (On != SIXEL)
+  {
+    SIXEL = On;
+    tell_size();
+  }
+}
+
+void TERMINAL::picture_cell(int &Cell_W, int &Cell_H)
+{
+  Cell_W = EMU.sixel() ? EMU.cell_pixel_width() : 0;
+  Cell_H = EMU.sixel() ? EMU.cell_pixel_height() : 0;
+}
+
+void TERMINAL::get_row_pictures(int Row, std::vector<vtmux::Tile> &Tiles)
+{
+  Tiles.clear();
+  if (EMU.sixel() == false || Row < 0 || Row >= EMU.rows())
+  {
+    return;
+  }
+
+  // As get_row: the top rows of the view are lines of the scrollback while looking back.
+  const int offset = EMU.alt_screen() ? 0 : std::min(VIEW_OFFSET.load(), (int)EMU.scrollback_size());
+  const int source_row = Row - offset;
+  const int term_cols = EMU.cols();
+  if (source_row < 0)
+  {
+    const size_t line = EMU.scrollback_size() - (size_t)(-source_row);
+    const std::vector<vtmux::Tile> &held = EMU.scrollback_tiles(line);
+    if (held.empty() == false)
+    {
+      Tiles.assign(term_cols, vtmux::Tile());
+      for (size_t col = 0; col < held.size() && col < (size_t)term_cols; col++)
+      {
+        Tiles[col] = held[col];
+      }
+    }
+    return;
+  }
+  if (EMU.has_pictures() == false)
+  {
+    return;
+  }
+  bool any = false;
+  Tiles.resize((size_t)term_cols);
+  for (int col = 0; col < term_cols; col++)
+  {
+    Tiles[(size_t)col] = EMU.picture_tile(source_row, col);
+    any = any || Tiles[(size_t)col].empty() == false;
+  }
+  if (any == false)
+  {
+    Tiles.clear();
+  }
+}
+
+bool TERMINAL::picture(uint32_t Id, PICTURE_TEXTURE &Out, const uint8_t *&Pixels)
+{
+  int w = 0;
+  int h = 0;
+  if (EMU.picture_pixels(Id, w, h, Pixels, Out.KEEP) == false)
+  {
+    return false;
+  }
+  Out.W = w;
+  Out.H = h;
+  return true;
 }
 
 void TERMINAL::follow_plane()
@@ -535,6 +615,18 @@ void TERMINAL::screen_reset()
   PLANE_CELL_W = cell_w;
   PLANE_CELL_H = cell_h;
   follow_plane();
+}
+
+// Whoever feeds the emulator holds BUF_MUTEX (the reader thread, or hold_open).  A Sixel picture takes tens of milliseconds to decode, and a
+//  big one half a second, and none of that needs the screen: it is let go of, and taken back before anything touches the screen again.
+void TERMINAL::decoding_begins()
+{
+  BUF_MUTEX.unlock();
+}
+
+void TERMINAL::decoding_ends()
+{
+  BUF_MUTEX.lock();
 }
 
 void TERMINAL::window_reported(int Cols, int Rows, int Cell_W, int Cell_H)

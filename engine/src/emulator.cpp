@@ -352,6 +352,18 @@ void Emulator::set_graphics(int cell_w, int cell_h, bool sixel) {
     sixel_ = sixel && w > 0;
 }
 
+// imterm: see emulator.h.
+bool Emulator::picture_pixels(uint32_t id, int& w, int& h, const uint8_t*& rgba, std::shared_ptr<const void>& keep) const {
+    static_assert(sizeof(vtscreen::Pixel) == 4, "a pixel is RGBA, one byte each");
+    const Pictures::Image* im = pictures_.image(id);
+    if (!im || !im->raster || im->raster->px.empty()) return false;
+    w = im->raster->w;
+    h = im->raster->h;
+    rgba = reinterpret_cast<const uint8_t*>(im->raster->px.data());
+    keep = im->raster;
+    return true;
+}
+
 // ESC P params q data ESC \ : a Sixel picture, and ESC P params p data ESC \ : ReGIS. With Sixel off (the real terminal could not show
 // pictures) both are discarded.
 // imterm: ESC _ I ? ESC \ is an ImGui app asking whether it is in imterm; anything else in an APC is ignored, as it always was.
@@ -375,7 +387,11 @@ void Emulator::dcs(const Params& p, char marker, std::string_view inter, char fi
     limits.max_height = SIXEL_MAX_HEIGHT;
     limits.colours = SIXEL_COLOURS;
     auto raster = std::make_shared<vtscreen::Raster>();
-    if (!vtscreen::sixel_decode(data, p.get(1, 0), *raster, limits)) return;           // nothing to draw: nothing happens
+    const int background = p.get(1, 0);
+    if (listener_) listener_->decoding_begins();                                          // imterm: the screen is free for the drawing thread meanwhile
+    const bool decoded = vtscreen::sixel_decode(data, background, *raster, limits);
+    if (listener_) listener_->decoding_ends();
+    if (!decoded) return;                                                                 // nothing to draw: nothing happens
     place_picture(std::move(raster));
 }
 

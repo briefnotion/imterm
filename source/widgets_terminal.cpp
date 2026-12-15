@@ -13,6 +13,8 @@
 #define WIDGETS_TERMINAL_CPP
 
 #include "widgets_terminal.h"
+
+#include <unordered_set>
 #include "regis_draw.h"
 #include "font_files.h"
 
@@ -696,6 +698,8 @@ void TERMINAL_SCREEN::display_terminal(system_data &sdSysData, TERMINAL &Term)
         // ReGIS vector graphics: the lines, drawn between the backgrounds and the letters.  (Draws nothing when there are no shapes.)
         auto draw_graphics = [&]()
         {
+          // Sixel pictures first (under the ReGIS lines and the letters).
+          draw_pictures(Term, ImGui::GetWindowDrawList(), text_screen_position, cell_width, font_height, term_rows);
           if (Term.PLOT.visible() > 0 && Term.view_offset() == 0)     // (the drawing belongs to the live screen)
           {
             // The plane the program was told about (see TERMINAL::plane): its cells sit on the text cells from the top left.
@@ -855,8 +859,121 @@ void TERMINAL_SCREEN::layer_textures(TERMINAL &Term)
   }
 }
 
+// ---------------------------------------------------------------------------------------
+// Sixel pictures
+
+void TERMINAL_SCREEN::draw_pictures(TERMINAL &Term, ImDrawList *List, ImVec2 Origin, float Cell_W, float Cell_H, int Rows)
+{
+  // A picture has a texture only while a cell shows it: the graphics memory goes with what is on the screen, whatever the engine keeps in the
+  //  scrollback.  (One that is looked back at is made again, from the engine's pixels.)
+  std::unordered_set<uint32_t> shown;
+  auto let_go_of_the_rest = [&]()
+  {
+    for (auto found = Term.PICTURE_TEXTURES.begin(); found != Term.PICTURE_TEXTURES.end();)
+    {
+      if (shown.count(found->first) != 0)
+      {
+        ++found;
+        continue;
+      }
+      if (LAYER_HOOKS.DESTROY && found->second.HANDLE != 0)
+      {
+        LAYER_HOOKS.DESTROY(found->second.HANDLE);
+      }
+      found = Term.PICTURE_TEXTURES.erase(found);
+    }
+  };
+
+  int tile_w = 0;
+  int tile_h = 0;
+  Term.picture_cell(tile_w, tile_h);
+  if (tile_w <= 0 || tile_h <= 0 || !LAYER_HOOKS.CREATE || !LAYER_HOOKS.UPDATE || !LAYER_HOOKS.DESTROY)
+  {
+    let_go_of_the_rest();
+    return;
+  }
+
+  // The texture of a picture: made the first time a cell shows it (all of it at once).  0: it could not be made.
+  auto texture_of = [&](uint32_t Id) -> const PICTURE_TEXTURE*
+  {
+    const auto found = Term.PICTURE_TEXTURES.find(Id);
+    if (found != Term.PICTURE_TEXTURES.end())
+    {
+      return found->second.HANDLE != 0 ? &found->second : nullptr;
+    }
+    PICTURE_TEXTURE made;
+    const uint8_t *pixels = nullptr;
+    if (Term.picture(Id, made, pixels) == false)
+    {
+      return nullptr;
+    }
+    made.HANDLE = LAYER_HOOKS.CREATE(made.W, made.H);
+    if (made.HANDLE != 0)
+    {
+      LAYER_HOOKS.UPDATE(made.HANDLE, 0, 0, made.W, made.H, pixels);
+    }
+    made.KEEP.reset();
+    return &(Term.PICTURE_TEXTURES[Id] = made);       // (a failure is remembered as handle 0, so it is not tried again every frame)
+  };
+
+  std::vector<vtmux::Tile> &tiles = PICTURE_ROW;
+  for (int row = 0; row < Rows; row++)
+  {
+    Term.get_row_pictures(row, tiles);
+    const int cols = (int)tiles.size();
+    for (int col = 0; col < cols;)
+    {
+      const vtmux::Tile first = tiles[(size_t)col];
+      if (first.empty())
+      {
+        col++;
+        continue;
+      }
+      // One picture over a run of cells next to each other, the pieces in their places: one rectangle.
+      int end = col + 1;
+      while (end < cols && tiles[(size_t)end].image == first.image && tiles[(size_t)end].row == first.row &&
+             tiles[(size_t)end].col == tiles[(size_t)(end - 1)].col + 1)
+      {
+        end++;
+      }
+      shown.insert(first.image);
+      const PICTURE_TEXTURE *texture = texture_of(first.image);
+      if (texture != nullptr)
+      {
+        // The part of the picture this run covers, in its pixels (the last piece of a picture may be only partly there).
+        const int x0 = (int)first.col * tile_w;
+        const int y0 = (int)first.row * tile_h;
+        const int x1 = std::min(x0 + (end - col) * tile_w, texture->W);
+        const int y1 = std::min(y0 + tile_h, texture->H);
+        if (x1 > x0 && y1 > y0)
+        {
+          const ImVec2 top_left(Origin.x + (float)col * Cell_W, Origin.y + (float)row * Cell_H);
+          const ImVec2 bottom_right(top_left.x + (float)(x1 - x0) * Cell_W / (float)tile_w, top_left.y + (float)(y1 - y0) * Cell_H / (float)tile_h);
+          List->AddImage((ImTextureID)(uintptr_t)texture->HANDLE, top_left, bottom_right,
+                         ImVec2((float)x0 / (float)texture->W, (float)y0 / (float)texture->H),
+                         ImVec2((float)x1 / (float)texture->W, (float)y1 / (float)texture->H));
+        }
+      }
+      col = end;
+    }
+  }
+  let_go_of_the_rest();
+}
+
 void TERMINAL_SCREEN::layer_release(TERMINAL &Term)
 {
+  if (LAYER_HOOKS.DESTROY)
+  {
+    for (const auto &picture : Term.PICTURE_TEXTURES)
+    {
+      if (picture.second.HANDLE != 0)
+      {
+        LAYER_HOOKS.DESTROY(picture.second.HANDLE);
+      }
+    }
+  }
+  Term.PICTURE_TEXTURES.clear();
+
   IMGUI_LAYER &layer = Term.imgui_layer();
   layer.leave();
   layer_textures(Term);                               // (the work that was waiting, with the frees leave() made)

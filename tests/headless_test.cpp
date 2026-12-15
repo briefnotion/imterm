@@ -186,6 +186,7 @@ int main()
               COMMAND_LINE::parse({"--right-handed", "--hold"}).HANDED == COMMAND_LINE::HAND::RIGHT && COMMAND_LINE::parse({"--right-handed", "--right-handed"}).PROBLEM.empty(),
           "command line: --left-handed, --both-handed, --right-handed");
     check(COMMAND_LINE::parse({"--left-handed", "--right-handed"}).PROBLEM.empty() == false, "command line: two different hands are said, not guessed");
+    check(b.NO_SIXEL == false && COMMAND_LINE::parse({"--no-sixel", "--left-handed", "sh"}).NO_SIXEL && COMMAND_LINE::parse({"--no-sixel"}).PROBLEM.empty(), "command line: --no-sixel");
     check(COMMAND_LINE::parse({"--no-touch"}).NO_TOUCH && COMMAND_LINE::parse({"--no-touch", "--left-handed", "sh"}).COMMAND.size() == 1, "command line: --no-touch, with or without a hand");
 
     {
@@ -2185,6 +2186,138 @@ int main()
     frames(20);
     check(screen_text().find("after_the_app_42") != std::string::npos, "app: the shell has the terminal back, as it was (echo and all)");
     SCREEN.set_layer_textures(LAYER_TEXTURES());
+  }
+
+  // ---- Sixel pictures: a picture the shell prints takes the cells it covers, is drawn from a texture of its own, scrolls with the text, and goes
+  //  with the screen.
+  {
+    static int made = 0, put = 0, freed = 0, made_w = 0, made_h = 0;
+    static uint8_t first_pixel[4] = {0, 0, 0, 0};
+    static uint64_t next_handle = 500;
+    static uint64_t handle = 0;
+    LAYER_TEXTURES fake;
+    fake.CREATE = [](int w, int h) -> uint64_t { made++; made_w = w; made_h = h; handle = next_handle++; return handle; };
+    fake.UPDATE = [](uint64_t, int x, int y, int, int, const uint8_t *pixels) { put++; if (x == 0 && y == 0) memcpy(first_pixel, pixels, 4); };
+    fake.DESTROY = [](uint64_t) { freed++; };
+    SCREEN.set_layer_textures(fake);
+    io.DisplaySize = ImVec2(900, 520);
+    frames(5);
+
+    const char *tmp = getenv("TMPDIR");
+    const std::string file = std::string(tmp != nullptr && *tmp != '\0' ? tmp : "/tmp") + "/imterm_test/sixel.txt";
+    // A red picture 40 pixels wide and 7 bands (42 pixels) high, and a line of text after it.
+    std::string picture = "\x1bPq#0;2;100;0;0";
+    for (int band = 0; band < 7; band++) picture += std::string("#0!40~") + (band < 6 ? "-" : "");
+    picture += "\x1b\\";
+    {
+      FILE *out = fopen(file.c_str(), "wb");
+      fwrite(picture.data(), 1, picture.size(), out);
+      fclose(out);
+    }
+    // Drawn with this texture handle?  (A picture is an image command of the draw list.)
+    auto drew_handle = [&](uint64_t wanted)
+    {
+      ImDrawData *data = ImGui::GetDrawData();
+      for (int list = 0; data != nullptr && list < data->CmdListsCount; list++)
+      {
+        for (const ImDrawCmd &cmd : data->CmdLists[list]->CmdBuffer)
+        {
+#if IMGUI_VERSION_NUM >= 19200
+          const uint64_t id = cmd.TexRef._TexData == nullptr ? (uint64_t)(uintptr_t)cmd.TexRef._TexID : 0;      // (the font's texture has no id in a test)
+#else
+          const uint64_t id = (uint64_t)(uintptr_t)cmd.TextureId;
+#endif
+          if (id == wanted) return true;
+        }
+      }
+      return false;
+    };
+    auto run = [&](const std::string &command) { type(command); press(ImGuiKey_Enter); frames(25); };
+
+    run("clear; cat " + file + "; echo after_picture");
+    int cell_w = 0, cell_h = 0;
+    {
+      std::lock_guard<std::mutex> lock(term().BUF_MUTEX);
+      term().picture_cell(cell_w, cell_h);
+    }
+    check(cell_w > 4 && cell_h > 8, "sixel: programs are told the real size of a cell, so pictures can be made to fit");
+    check(made == 1 && made_w == 40 && made_h == 42 && put >= 1, "sixel: a picture is made into a texture of its own size, once");
+    check(first_pixel[0] == 255 && first_pixel[1] == 0 && first_pixel[2] == 0 && first_pixel[3] == 255, "sixel: with the picture's pixels (red)");
+    check(drew_handle(handle), "sixel: and drawn on the screen");
+    check(screen_text().find("after_picture") != std::string::npos, "sixel: the text goes on below the picture");
+
+    // Scrolls with the text: lines of output push it up into the scrollback, and looking back finds it there.
+    run("printf '\\n%.0s' $(seq 1 60)");
+    check(drew_handle(handle) == false && freed == 1, "sixel: a picture scrolled out of the screen is not drawn, and its texture is let go of");
+    term().scroll_view_to_top();
+    frames(3);
+    const bool back = drew_handle(handle);
+    check(back && made == 2, "sixel: looking back at it in the scrollback shows it again (the texture made again)");
+    term().scroll_view_to_live();
+    frames(3);
+
+    // A new picture, then the screen is reset: the picture goes from the screen, and its texture with it.
+    run("clear; cat " + file);
+    check(made == 3 && drew_handle(handle), "sixel: the next picture gets its own texture");
+    const int freed_before = freed;
+    run("printf '\\033c'");
+    frames(5);
+    check(freed > freed_before && drew_handle(handle) == false, "sixel: a reset takes the picture and its texture away");
+
+    // Off: programs are told no cell size and nothing is drawn.
+    term().set_sixel(false);
+    run("clear; cat " + file);
+    {
+      std::lock_guard<std::mutex> lock(term().BUF_MUTEX);
+      term().picture_cell(cell_w, cell_h);
+    }
+    check(cell_w == 0 && cell_h == 0 && made == 3, "sixel: switched off, a picture is dropped and no texture is made");
+    term().set_sixel(true);
+    run("clear; cat " + file);
+    check(made == 4 && drew_handle(handle), "sixel: and on again");
+
+    // A big picture takes a long time to decode (tens of milliseconds, half a second at the biggest).  The drawing thread must not have to wait
+    //  for that: here the screen is asked for again and again while one decodes, and no wait may come near the decoding time.
+    {
+      std::string big = "\x1bPq#0;2;0;100;0#1;2;100;0;100";
+      std::string band;
+      for (int i = 0; i < 2048; i++) band += "#0~#1~";                                                         // (a colour for every pixel: slow to decode)
+      for (int n = 0; n < 683; n++) big += band + (n < 682 ? "-" : "");                                       // 4096 wide, 4098 high
+      big += "\x1b\\";
+      FILE *out = fopen((file + ".big").c_str(), "wb");
+      fwrite(big.data(), 1, big.size(), out);
+      fclose(out);
+
+      SCREEN.set_layer_textures(fake);
+      type("clear; cat " + file + ".big; echo big_$((40+2))");
+      io.AddKeyEvent(ImGuiKey_Enter, true);  frames(1, 0);
+      io.AddKeyEvent(ImGuiKey_Enter, false);
+      double longest = 0.0;
+      const auto start = std::chrono::steady_clock::now();
+      bool done = false;
+      while (std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < 6.0 && done == false)
+      {
+        const auto before = std::chrono::steady_clock::now();
+        {
+          const std::unique_lock<std::mutex> lock = term().lock_screen();
+          longest = std::max(longest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - before).count());
+        }
+        done = text_of(term()).find("big_42") != std::string::npos;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+      printf("  (the longest wait for the screen: %.1f ms, the whole picture took %.0f ms)\n", longest,
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+      check(done, "sixel: a picture of the biggest size is taken in");
+      check(longest < 60.0, "sixel: and the drawing thread never waits for it to be decoded");
+      frames(5);
+      run("clear");
+    }
+
+    // No way to make a texture: the picture is not drawn, and that is all.
+    SCREEN.set_layer_textures(LAYER_TEXTURES());
+    run("clear; cat " + file + "; echo still_here_$((3+4))");
+    check(screen_text().find("still_here_7") != std::string::npos, "sixel: without textures nothing is drawn and nothing breaks");
+    run("clear");
   }
 
   printf("%d checks, %d failed\n", CHECKS, FAILS);

@@ -30,6 +30,8 @@ A desktop icon for a Linux ImGui app
 The long press menu is drawn where your hand does not cover it:
     imterm.exe --right-handed (the default) | --left-handed | --both-handed (upper half only) | --no-touch (no long press menu)
 
+Sixel pictures (img2sixel, chafa and the like) are shown.  imterm.exe --no-sixel turns them off.
+
 Where things are
 ----------------
   %LOCALAPPDATA%\imterm\imterm.log      what imterm printed (which OpenConsole it uses; any error)

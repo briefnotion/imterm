@@ -15,7 +15,9 @@
 #define TERMINAL_H
 
 #include <atomic>
+#include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <string>
 #include <thread>
 #include <functional>
@@ -68,6 +70,15 @@ inline void terminal_append_utf8(std::string &Out, char32_t Code_Point)
   }
 }
 
+// A Sixel picture on the screen, as the widget (the drawing thread) keeps it: the texture made for it, and the pixels it was made from.
+struct PICTURE_TEXTURE
+{
+  uint64_t HANDLE = 0;
+  int W = 0;                          // the picture's size in pixels
+  int H = 0;
+  std::shared_ptr<const void> KEEP;   // (holds the pixels while the texture is being filled)
+};
+
 class TERMINAL : private vtmux::EmulatorListener
 {
   private:
@@ -100,6 +111,8 @@ class TERMINAL : private vtmux::EmulatorListener
   int PLANE_CELL_H = 0;
   void follow_plane();                // Call with BUF_MUTEX held.
 
+  static inline std::atomic<bool> SIXEL_DEFAULT {true};
+  bool SIXEL = SIXEL_DEFAULT.load();  // Sixel pictures are on (BUF_MUTEX).
   int TOLD_ROWS = 0;                  // What the shell was last told its size is.
   int TOLD_COLS = 0;
 
@@ -142,6 +155,8 @@ class TERMINAL : private vtmux::EmulatorListener
   void screen_cleared() override;
   void screen_reset() override;
   void window_reported(int Cols, int Rows, int Cell_W, int Cell_H) override;
+  void decoding_begins() override;                                 // a big picture is being decoded: the drawing thread may have the screen meanwhile
+  void decoding_ends() override;
 
   public:
 
@@ -155,6 +170,10 @@ class TERMINAL : private vtmux::EmulatorListener
 
   // An ImGui app running in this console (its own locks: not BUF_MUTEX).
   IMGUI_LAYER &imgui_layer() { return LAYER; }
+
+  // The textures of the Sixel pictures, by the engine's number for the picture.  The drawing thread's alone (TERMINAL_SCREEN makes and
+  //  frees them, with BUF_MUTEX held).
+  std::unordered_map<uint32_t, PICTURE_TEXTURE> PICTURE_TEXTURES;
 
   std::atomic<bool> SHELL_EXITED {false};
   std::atomic<bool> HELD {false};     // The program ended with an error and the console is being kept: a key closes it.
@@ -204,6 +223,19 @@ class TERMINAL : private vtmux::EmulatorListener
 
   // The widget has measured the cells: programs are told the cell and window sizes from now on.  Takes BUF_MUTEX itself.
   void set_cell_real_size(float Width, float Height);
+
+  // Sixel pictures.  On, programs are told the terminal draws them (and the real size of a cell in pixels, which they need to make a picture
+  //  fit); a picture then takes the cells it covers, scrolls with the text, and a letter written over it wipes its cell.  On by default.
+  //  Takes BUF_MUTEX itself.
+  void set_sixel(bool On);
+  static void set_sixel_default(bool On) { SIXEL_DEFAULT = On; }      // for the consoles made from now on
+  // The pixels one cell of a picture covers (what programs were told), 0 if pictures are off.  Call with BUF_MUTEX held.
+  void picture_cell(int &Cell_W, int &Cell_H);
+  // One row of the view (as get_row) as the pieces of pictures its cells hold: one for every column, or empty if the row has none.
+  //  Call with BUF_MUTEX held.
+  void get_row_pictures(int Row, std::vector<vtmux::Tile> &Tiles);
+  // A picture's pixels (RGBA, W x H) for a texture.  False if there is no such picture (any more).  Call with BUF_MUTEX held.
+  bool picture(uint32_t Id, PICTURE_TEXTURE &Out, const uint8_t *&Pixels);
 
   // The plane ReGIS is drawn on.  Call with BUF_MUTEX held.
   void plane(int &Cols, int &Rows, int &Cell_W, int &Cell_H);

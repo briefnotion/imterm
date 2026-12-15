@@ -1,6 +1,6 @@
 # imterm
 
-**Version 1.1.0.**  It runs and is in daily use, on Linux and on Windows.  It is still young, so expect some rough edges and missing features (see *Not done yet*).
+**Version 1.2.0.**  It runs and is in daily use, on Linux and on Windows.  It is still young, so expect some rough edges and missing features (see *Not done yet*).
 
 A terminal emulator drawn with [Dear ImGui](https://github.com/ocornut/imgui).  One window, up to nine terminals side by side, made for a small
 touch screen and usable with a mouse and keyboard.
@@ -9,6 +9,7 @@ touch screen and usable with a mouse and keyboard.
   UTF-8, wide characters, 256-color and 24-bit color, the alternate screen, scrollback (mouse wheel, `Shift+PageUp`...), a resizable window.
 - **ReGIS vector graphics** (as the VT340 had): programs such as [vtweather](https://github.com/briefnotion/vtweather) and
   [vtshow](https://github.com/briefnotion/vtshow) draw maps and scenes with lines, in the window, over the text.
+- **Sixel pictures:** `img2sixel`, `chafa`, `vtview`, vtmux and the like draw images in the window, in the text (see "Sixel pictures").
 - **An ImGui layer:** an ImGui app run in a console is drawn inside it (and in a window of its own anywhere else); see "The ImGui layer".
 - **Color:** the cells' own colors, bold, italic, underline and the rest.  **Corpo mode** shows only white, a theme color and black.
 - **Several consoles**, made, closed and flipped through by swiping.  `Alt+Left` and `Alt+Right` slide from one to the next, as in vtmux.
@@ -140,7 +141,7 @@ within half a second, or the press is a long one and brings up the menu.  These 
 | Path | From | Notes |
 |---|---|---|
 | `engine/src/vtparser.*`, `emulator.*`, `width.*`, `pictures.h` | vtmux (6daae1d) | the parser (split-proof state machine, UTF-8) and the screen in memory: scrollback, alternate screen, wide characters, modes, replies.  Plain data: no pty, threads or drawing.  Changes are marked `imterm:` (a listener for ReGIS, see below; a mark where a line ran on, for copying) |
-| `engine/vtscreen/vtscreen.h` | vtscreen (de41d2e, as pinned by vtmux) | only needed by the emulator for Sixel/ReGIS pictures, which imterm does not use yet.  Can go once nothing includes it |
+| `engine/vtscreen/vtscreen.h` | vtscreen (de41d2e, as pinned by vtmux) | the emulator's Sixel decoder (see "Sixel pictures"); its ReGIS decoder is not used |
 | `engine/tests/` | vtmux | vtmux's tests for those files, unchanged: `engine/tests/run_tests.sh` |
 | `source/terminal.cpp`, `.h` | new | `TERMINAL`: the shell on a pty, the reader thread, the lock, the size.  Same public face as rasfled's (`create`, `send_command`, `get_mutex`, `get_line_text`, `SHELL_EXITED`, `PLOT`...) |
 | `source/regis_plot.h`, `regis_draw.h` | rasfled2, unchanged | ReGIS vector shapes, kept in step with the text through the emulator's listener |
@@ -170,7 +171,30 @@ rasfled's ReGIS shapes (`REGIS_PLOT`) are kept.  The emulator is told with `set_
 - Every place the emulator wipes a cell (a letter written over it, erase, insert/delete) calls `TERMINAL::cells_wiped` -> `PLOT.wipe_cells`.
   This is the same rule rasfled's engine had: a letter written into a cell takes the ReGIS in that cell away, as in xterm.
 - Clearing the whole screen or a reset clears the drawing.
-- DA1 names ReGIS (`CSI ? 1;2;3 c`) and `CSI 14/16/18 t` answer with rasfled's cell size (`plot_cell_size`: a screen of at most 800 x 480).
+- DA1 names ReGIS (`CSI ? 1;2;3;4 c`, the 4 is Sixel, see below).  Until a program asks how big the window is, its plane is rasfled's cell
+  size (`plot_cell_size`: a screen of at most 800 x 480); a program that asks is told the real cell size (see "Sixel pictures").
+
+## Sixel pictures
+
+A picture a program prints (`ESC P q ... ST`) is decoded by the emulator (vtscreen's decoder, as vtmux uses it), cut into one tile for every
+character cell it covers, and kept in a layer beside the cells: the cursor moves down and under it as the program expects, it scrolls with the
+text and into the scrollback, and a letter written over a cell wipes that cell's piece.  `source/widgets_terminal.cpp` draws it from
+**one texture for each picture** (made through the same texture hooks the ImGui layer uses, `set_layer_textures`, so nothing new is needed
+of the program: imterm's `main.cpp` and rasfled's `screen4.cpp` already have them), as one rectangle for each run of cells of one
+picture on a row.  A picture has a texture only while a cell of the screen shows it (looking back at one makes it again), so the graphics
+memory follows what is on the screen; the pictures in the emulator are kept up to 64 MiB, oldest first out.
+
+- Programs are told Sixel is there (DA1 feature 4) and the **real** size of a cell in whole pixels (`CSI 14/16 t`, and the pty's pixel size),
+  so a picture made to fit it fits.  A different cell size (the font changed) drops the pictures: they were cut for the old cells.  The
+  ReGIS plane is not changed by this: it still starts at rasfled's 800 x 480 size, and a program that asks is told the real one.
+- ReGIS is still drawn as vector shapes (it is not turned into pixels): vtweather run straight in imterm looks the same with Sixel on and
+  with `--no-sixel`.  `--no-sixel` turns Sixel off, and programs are told it cannot (chafa then draws with block characters).
+- Decoding takes tens of milliseconds for an ordinary picture and half a second at the biggest (4096 x 4096, the limit), so the screen is let
+  go of while it decodes (`EmulatorListener::decoding_begins/ends`): drawing never waits for it (`tests/headless_test.cpp` times this: the
+  longest wait while a 4096 x 4096 picture decodes is a few milliseconds, against 240 without).  Making the texture of a picture is done in one
+  go, on the drawing thread (one texture call; not timed for a big picture on the Pi).
+- Not done: pictures are not recoloured in corpo mode, selecting text over a picture selects the cells under it, and Sixel is not passed
+  through to ImGui apps.
 
 ## Stress test
 
@@ -203,7 +227,7 @@ one), beside `imterm.exe`, `%LOCALAPPDATA%\imterm\openconsole`, the copy vtmux k
 one beside the Windows Terminal it runs in.  Fonts are Consolas, Segoe UI Symbol and MS Gothic (from Windows); the radial menu's file is
 `%APPDATA%\imterm\radial_menu.json`.  An ImGui app run on a Linux machine through `ssh.exe` in a console is meant to be drawn by imterm.
 
-**Starting straight into a program.**  `imterm [--title TEXT] [--hold] [--right-handed | --left-handed | --both-handed | --no-touch] [--] [program [arguments...]]` (on Linux too): the first console runs the
+**Starting straight into a program.**  `imterm [--title TEXT] [--hold] [--right-handed | --left-handed | --both-handed | --no-touch] [--no-sixel] [--] [program [arguments...]]` (on Linux too): the first console runs the
 program instead of the shell, and the window closes when it ends.  `--hold` keeps the console, with what the program said and a note, if it
 ends with an error, until a key is pressed (so a failed ssh can be read).  With this, a desktop shortcut can open an ImGui app that runs on
 a Linux machine, drawn by the Windows imterm:
@@ -368,7 +392,7 @@ Width is cropped, not reflowed (the engine's rule): a line cut by a narrower win
 - No middle-click "primary selection": there is one clipboard.
 - No reflow on width changes.
 - The ImGui layer has not been tried over a real ssh or network, on a touchscreen, or inside rasfled on the Pi (see "The ImGui layer").
-- Sixel pictures are off (so vtmux, which draws pictures as Sixel, shows none inside imterm: see vtmux/TODO.md).
+- Sixel pictures: see "Sixel pictures" for what is not done.  (vtmux, which draws its pictures as Sixel, now shows them inside imterm.)
 
 ## Future ideas
 

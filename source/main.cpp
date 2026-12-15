@@ -374,6 +374,7 @@ int main(int argc, char **argv)
   // Start the first shell.  New output, from any console, wakes the loop below.
   std::atomic<bool> new_output{false};
   const auto wake = [&new_output]() { new_output = true; glfwPostEmptyEvent(); };
+  TERMINAL::set_sixel_default(command_line.NO_SIXEL == false);        // (for this console and the ones made later)
   sdSysData.add_terminal(command_line.COMMAND, command_line.HOLD).set_on_output(wake);
 
   // Colors, as rasfled starts them.  The corpo theme color: IMTERM_CORPO=red (or orange, yellow, green, cyan, blue, purple, pink, white,

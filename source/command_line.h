@@ -1,14 +1,15 @@
 // ***************************************************************************************
 //  imterm : command_line.h   What imterm is told when it is started.
 //
-//    imterm [--title TEXT] [--hold] [--right-handed | --left-handed | --both-handed | --no-touch] [--] [program [arguments...]]
+//    imterm [--title TEXT] [--hold] [--right-handed | --left-handed | --both-handed | --no-touch] [--no-sixel] [--] [program [arguments...]]
 //
 //  With a program, the first console runs it instead of the shell (consoles opened later with "+" are shells as before), and the
 //  window closes when it ends.  --hold keeps the console, with what the program said, when it ends with an error, until a key is
 //  pressed (so a failed ssh can be read).  --title is the window's title.  This is what a desktop shortcut carries: see
 //  tools/make_shortcut.ps1.  The long press menu is drawn where the hand that holds the press does not cover it: --right-handed (the
 //  default) leaves the lower right empty, --left-handed the lower left, --both-handed the whole lower half; --no-touch has no long press
-//  menu at all.  Header only, so the tests can use it.
+//  menu at all.  Sixel pictures are shown unless --no-sixel (then programs that can draw ReGIS or text only are left to those).  Header
+//  only, so the tests can use it.
 // ***************************************************************************************
 
 #ifndef IMTERM_COMMAND_LINE_H
@@ -24,6 +25,7 @@ struct COMMAND_LINE
   enum class HAND { RIGHT, LEFT, BOTH };
   HAND HANDED = HAND::RIGHT;
   bool NO_TOUCH = false;                    // no long press menu
+  bool NO_SIXEL = false;                    // no Sixel pictures
   bool HELP = false;
   std::string PROBLEM;                      // not empty: the arguments were not understood
   std::vector<std::string> COMMAND;       // empty: run the shell
@@ -61,6 +63,10 @@ struct COMMAND_LINE
         result.HANDED = wanted;
         hand_given = true;
       }
+      else if (arg == "--no-sixel")
+      {
+        result.NO_SIXEL = true;
+      }
       else if (arg == "--no-touch")
       {
         result.NO_TOUCH = true;
@@ -93,7 +99,7 @@ struct COMMAND_LINE
 
   static const char *usage()
   {
-    return "usage: imterm [--title TEXT] [--hold] [--right-handed | --left-handed | --both-handed | --no-touch] [--] [program [arguments...]]\n"
+    return "usage: imterm [--title TEXT] [--hold] [--right-handed | --left-handed | --both-handed | --no-touch] [--no-sixel] [--] [program [arguments...]]\n"
            "  program     run it in the first console instead of the shell; the window closes when it ends\n"
            "  --hold      if the program ends with an error, keep the console (and what it said) until a key is pressed\n"
            "  --title     the window's title\n"
@@ -101,6 +107,7 @@ struct COMMAND_LINE
            "  --left-handed   the menu leaves the lower left empty\n"
            "  --both-handed   the menu is drawn in the upper half only\n"
            "  --no-touch      no long press menu at all (a long press is only a press held)\n"
+           "  --no-sixel      do not show Sixel pictures (programs are told the terminal cannot)\n"
            "  example:    imterm --hold --title \"Demo\" ssh -t me@linuxbox ./imgui_demo\n";
   }
 };
