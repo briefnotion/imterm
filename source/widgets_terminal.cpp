@@ -964,9 +964,9 @@ void TERMINAL_SCREEN::layer_tell_theme(TERMINAL &Term)
   IMGUI_LAYER &layer = Term.imgui_layer();
   IMGUI_LAYER::POINTER_STATE &state = layer.POINTER;
   const uint32_t generation = layer.GENERATION.load();
-  if (THEME_SET == false || generation == 0)
+  if (THEME_SET == false || generation == 0 || layer.listening() == false)
   {
-    return;                                           // (nothing to tell, or no app has said hello)
+    return;                                           // (nothing to tell, or no app is there to hear it)
   }
 
   // The message: the theme with the corpo state as the screen has it now.  Made again only when one of them changed.
@@ -984,12 +984,17 @@ void TERMINAL_SCREEN::layer_tell_theme(TERMINAL &Term)
     THEME_MESSAGE_CORPO_THEME = CORPO.THEME;
   }
 
-  if (generation != state.TOLD_THEME_GENERATION || THEME_MESSAGE_ID != state.TOLD_THEME_ID)
+  // A new app is told at once.  After that a change is told at most ten times a second: the colours change every frame while they fade, and
+  //  every message is a kilobyte down the pty (and over ssh); the newest one is what goes when the time is up.
+  const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+  const bool new_app = generation != state.TOLD_THEME_GENERATION;
+  if (new_app || (THEME_MESSAGE_ID != state.TOLD_THEME_ID && now - state.TOLD_THEME_AT >= std::chrono::milliseconds(100)))
   {
     if (Term.send_event(THEME_MESSAGE))
     {
       state.TOLD_THEME_GENERATION = generation;       // (not marked when it did not go: it is tried again next frame)
       state.TOLD_THEME_ID = THEME_MESSAGE_ID;
+      state.TOLD_THEME_AT = now;
     }
   }
 }
@@ -1004,9 +1009,9 @@ void TERMINAL_SCREEN::layer_tell_size(TERMINAL &Term, ImVec2 Size, float Cell_W,
   const int cell_h = (int)std::lround(Cell_H);
   const uint32_t generation = layer.GENERATION.load();
 
-  if (generation == 0 || width < 1 || height < 1)
+  if (generation == 0 || width < 1 || height < 1 || layer.listening() == false)
   {
-    return;                                           // (no app has said hello: nobody to tell)
+    return;                                           // (no app is there: nobody to tell)
   }
   if (generation != state.TOLD_GENERATION || width != state.TOLD_W || height != state.TOLD_H ||
       cell_w != state.TOLD_CELL_W || cell_h != state.TOLD_CELL_H)

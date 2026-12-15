@@ -310,7 +310,7 @@ layer.  Packed strings are unpacked to the size they say, no bigger than 32 MiB,
 
 **When the layer ends** (the text comes back): the app says bye (Ctrl+C in it does); for an app running here, its process is gone; no frame or
 heartbeat for 5 s; ten wrong frames in a row; the console closes; or the user picks **Leave app** in the radial menu (always there while an app
-shows, so a stuck app cannot trap the console).  After Leave app what the app sends is ignored until it says hello again.
+shows, so a stuck app cannot trap the console).  After Leave app what the app sends is ignored until it says hello again.  Once the layer has ended the console sends the app nothing more (a change of colours or of window size would otherwise be printed at the prompt, by the tty); the theme is sent at most ten times a second while colours fade.  The library's `Shutdown` reads off and drops what the console sent in its last moments, so an app should be built with the current library (one built before 2026-12-15 can leave a single stray message at the prompt if it quits at the very moment of a change).
 
 **Touch and mouse.**  With an app showing, a press goes to the app at once.  The gesture still runs: a long press opens the menu and a left or
 right swipe is the console's (and an up or down swipe, unless the app claimed those), and the app is sent a cancel so that it does not count

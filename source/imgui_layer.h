@@ -66,6 +66,10 @@ class IMGUI_LAYER
 
   bool active() const { return ACTIVE.load(); }
 
+  // Is there an app to tell things to?  From its hello until it ends (bye, gone, silent, or let go of by the user), whether or not a frame
+  //  has come.  Anything sent when there is none is not read by anyone: the tty echoes it at the prompt and the shell takes it as typing.
+  bool listening() const { return PRESENT.load() && IGNORING.load() == false; }
+
   // Has an app's frame come in the last Within milliseconds?  The screen then draws as fast as its refresh, so that an app that animates
   //  is not held to the idle rate (an app that has nothing to draw sends no frames, and the screen goes back to sleep).
   bool streaming(std::chrono::steady_clock::time_point Now, int Within = 300) const
@@ -109,6 +113,7 @@ class IMGUI_LAYER
     int TOLD_H = 0;
     int TOLD_CELL_W = 0;
     int TOLD_CELL_H = 0;
+    std::chrono::steady_clock::time_point TOLD_THEME_AT{};   // when (a theme changes every frame while the colours fade: not that often)
     uint32_t TOLD_THEME_GENERATION = 0;   // the theme the app was last told, and for which app
     uint32_t TOLD_THEME_ID = 0;
   };
@@ -139,6 +144,7 @@ class IMGUI_LAYER
   size_t LIVE_BYTES = 0;
 
   std::atomic<bool> ACTIVE {false};
+  std::atomic<bool> PRESENT {false};                          // an app has said hello and has not ended (see listening())
   std::atomic<bool> CLAIMS_VERTICAL {false};
   std::atomic<bool> THEMED {false};
   std::atomic<bool> IGNORING {false};                         // the user let go of the app: nothing it sends counts until a hello

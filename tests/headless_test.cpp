@@ -2045,7 +2045,24 @@ int main()
       for (int i = 0; i < 100 && here.active(); i++) frames(1, 50);
       frames(20);
       check(here.active() == false, "relay: Ctrl+C ends it, and the text is back");
-    }    io.AddKeyEvent(ImGuiMod_Ctrl, true);  press(ImGuiKey_U);  io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    }
+
+    // Nothing is sent to an app that has gone: with no app reading, the tty would echo what is sent (a change of theme, of corpo mode,
+    //  of the window's size) as letters at the prompt, and the shell would take it as typing.
+    {
+      imterm_theme::THEME later = handed_down;
+      later.NUMBERS[imterm_theme::N_FRAME_ROUNDING] = 7.0f;
+      SCREEN.set_theme(later);
+      io.DisplaySize = ImVec2(760, 440);
+      frames(20, 30);
+      io.DisplaySize = ImVec2(900, 520);
+      frames(20, 30);
+      const std::string shown = screen_text();
+      check(shown.find("It;") == std::string::npos && shown.find("Is;") == std::string::npos && shown.find("VEhF") == std::string::npos,
+            "app: after it has gone, a change of theme or of window size is not sent (nothing is printed at the prompt)");
+    }
+
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);  press(ImGuiKey_U);  io.AddKeyEvent(ImGuiMod_Ctrl, false);
     type("echo after_the_app_$((6*7))");
     press(ImGuiKey_Enter);
     frames(20);

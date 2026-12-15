@@ -56,7 +56,7 @@ back up. A change to the look is made in the host, and every program follows.
   32 textures of at most 4096 x 4096 (these are imterm's limits, `imterm_wire.h`).
 - **Pictures** go through `ImGui_ImplImterm_CreateTexture` in the console and your own texture calls in a window: put that behind one small
   interface (imweather's `TextureHost`).
-- **Ending:** Ctrl+C or a closed console sets `QuitRequested()`; leave the loop, `Shutdown`, and the terminal is given back. A program that
+- **Ending:** Ctrl+C or a closed console sets `QuitRequested()`; leave the loop, `Shutdown`, and the terminal is given back. `Shutdown` also reads off whatever the console sent in its last moments before the terminal is given back (an app built before 2026-12-15 does not, and can leave one stray message at the prompt if it quits in the very moment the console changes something: rebuild it). A program that
   crashes cannot take the console down.
 - **Options for slow links:** a `--no-aa` style switch (antialiasing off sends about half the points) is worth having; see imweather.
 - **Fonts are yours, the size is the host's.** Load your own typeface (the font file is not handed down). `ImGui_ImplImterm_Theme().FONT_SIZE` is the host's

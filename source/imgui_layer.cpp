@@ -192,6 +192,7 @@ void IMGUI_LAYER::handle_hello(const std::vector<uint8_t> &Bytes, pid_t Shell)
   end();                                        // a new app: what the last one had is let go
   IGNORING = false;
   GENERATION++;
+  PRESENT = true;
   CLAIMS_VERTICAL = (flags & FLAG_CLAIMS_VERTICAL) != 0;
   THEMED = (flags & FLAG_THEMED) != 0;
 
@@ -320,6 +321,7 @@ bool IMGUI_LAYER::handle_frame(const std::vector<uint8_t> &Bytes)
   }
   LATEST = frame;
   ACTIVE = true;
+  PRESENT = true;                               // (an app that was thought gone, but is not)
   FRAMES_SHOWN++;
   LAST_SHOWN_MS = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
   return true;
@@ -467,6 +469,7 @@ void IMGUI_LAYER::rejected()
 void IMGUI_LAYER::end_locked()
 {
   ACTIVE = false;
+  PRESENT = false;
   LATEST.reset();
   CLAIMS_VERTICAL = false;
   APP_PID = -1;
@@ -497,7 +500,7 @@ void IMGUI_LAYER::leave()
 
 void IMGUI_LAYER::tick(std::chrono::steady_clock::time_point Now)
 {
-  if (ACTIVE.load() == false)
+  if (ACTIVE.load() == false && PRESENT.load() == false)
   {
     return;
   }
