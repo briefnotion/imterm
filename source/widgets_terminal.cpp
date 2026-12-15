@@ -1293,6 +1293,7 @@ void TERMINAL_SCREEN::long_press(system_data &sdSysData, TERMINAL &Term, ImVec2 
   const ImVec2 size = ImGui::GetWindowSize();
   MENU.WIDTH = sdSysData.SCREEN_DEFAULTS.SIZE_BUTTON.x;        // (so it scales with the program's buttons)
   MENU.HOLE = MENU.WIDTH * 0.4f;
+  MENU.HANDED = MENU_HAND;
   MENU.open(std::move(items), At, corner, ImVec2(corner.x + size.x, corner.y + size.y));
   MENU_FOR = &Term;
 }

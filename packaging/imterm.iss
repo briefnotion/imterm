@@ -1,6 +1,6 @@
 ; Inno Setup script for the Windows installer.  Built by .github/workflows/release.yml, or by hand from the repository folder:
 ;   build\package.bat                                  (makes build\imterm-windows\)
-;   iscc /DAppVersion=1.0.0 packaging\imterm.iss  (makes build\imterm-<version>-windows-setup.exe)
+;   iscc /DAppVersion=1.1.0 packaging\imterm.iss  (makes build\imterm-<version>-windows-setup.exe)
 ; It installs for the current user (no administrator needed) into %LOCALAPPDATA%\Programs\imterm, with a Start menu entry and, if asked,
 ; a desktop icon.  The folder it installs is the same one the portable zip holds (imterm.exe beside OpenConsole.exe).
 

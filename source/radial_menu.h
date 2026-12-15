@@ -14,6 +14,10 @@
 //
 //  The more items in a ring, the wider it goes round, so each stays about a finger wide.
 //
+//  Where the rings are drawn is the hand's (HANDED): the hand that holds the press covers what is under and beside it, so nothing is put
+//  there.  RIGHT leaves the lower right empty (the rings use the other three quarters), LEFT the lower left, BOTH the whole lower half
+//  (a ring of the upper half only, which can be pressed at the bottom edge of the area), ALL is a ring all the way round.
+//
 //  Let go on an item that has items of its own and the menu stays up, for taps: the finger is up already, so a tap on an item
 //  chooses it (or opens its ring), a tap in the middle goes back a ring (the last one closes the menu), and a tap outside the
 //  rings closes it.  sticky() says the menu is in this state.
@@ -54,6 +58,9 @@ class RADIAL_MENU
   float WIDTH = 75.0f;                  // How wide each ring is.
   float STILL = 12.0f;                  // The pointer must have moved this far before anything is under it.
 
+  enum class HAND { ALL, RIGHT, LEFT, BOTH };
+  HAND HANDED = HAND::ALL;              // (set before open)
+
   // Press: where the button is held.  The menu is put round it, moved in from the edges of the area if it would not fit.
   void open(std::vector<RADIAL_ITEM> Items, ImVec2 Press, ImVec2 Area_Min, ImVec2 Area_Max);
   bool is_open() const { return OPEN; }
@@ -93,6 +100,9 @@ class RADIAL_MENU
   bool STICKY = false;                  // Up for taps (see above).
   bool WAS_HELD = false;                // (sticky) a finger is down.
   std::vector<int> HOVER;               // (sticky) what is under a finger that is down.
+
+  // Where the rings may be, as radians clockwise from the right as the screen has it: from Start, Total round (a whole turn for ALL).
+  void allowed(float &Start, float &Total) const;
 
   // The ring Level (0: the inner one) as the items of Path lead to it.  ITEMS is nullptr if there is none.
   ARC arc(const std::vector<int> &Path, int Level) const;

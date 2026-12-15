@@ -1,5 +1,5 @@
 #!/bin/sh
-# Make a Debian/Ubuntu package of the built imterm (run ./build/m first):   packaging/make_deb.sh <version>   e.g. 1.0.0
+# Make a Debian/Ubuntu package of the built imterm (run ./build/m first):   packaging/make_deb.sh <version>   e.g. 1.1.0
 # Result: build/imterm_<version>_<arch>.deb.   Install it with:   sudo apt install ./imterm_*.deb   (that brings the libraries it needs)
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)

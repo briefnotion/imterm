@@ -181,6 +181,12 @@ int main()
     check(c.HOLD == false && c.COMMAND.size() == 2 && c.COMMAND[1] == "--hold", "command line: after the program, options are the program's");
     const COMMAND_LINE d = COMMAND_LINE::parse({"--", "--hold"});
     check(d.HOLD == false && d.COMMAND.size() == 1 && d.COMMAND[0] == "--hold" && COMMAND_LINE::parse({"-h"}).HELP, "command line: -- ends the options; -h asks for help");
+    check(b.HANDED == COMMAND_LINE::HAND::RIGHT && b.NO_TOUCH == false, "command line: right handed is the default, and there is a long press menu");
+    check(COMMAND_LINE::parse({"--left-handed"}).HANDED == COMMAND_LINE::HAND::LEFT && COMMAND_LINE::parse({"--both-handed"}).HANDED == COMMAND_LINE::HAND::BOTH &&
+              COMMAND_LINE::parse({"--right-handed", "--hold"}).HANDED == COMMAND_LINE::HAND::RIGHT && COMMAND_LINE::parse({"--right-handed", "--right-handed"}).PROBLEM.empty(),
+          "command line: --left-handed, --both-handed, --right-handed");
+    check(COMMAND_LINE::parse({"--left-handed", "--right-handed"}).PROBLEM.empty() == false, "command line: two different hands are said, not guessed");
+    check(COMMAND_LINE::parse({"--no-touch"}).NO_TOUCH && COMMAND_LINE::parse({"--no-touch", "--left-handed", "sh"}).COMMAND.size() == 1, "command line: --no-touch, with or without a hand");
 
     {
       TERMINAL t;
@@ -676,6 +682,96 @@ int main()
     check(inside && menu.middle().x > 200.0f && menu.middle().y < 300.0f, "menu: pressed in a corner, it moves in so all its rings fit");
   }
 
+  // Where the rings go for each hand: nothing in the part the hand covers, however many items and however deep, and still every item can be reached.
+  {
+    const ImVec2 low(0.0f, 0.0f), high(1200.0f, 900.0f), press(600.0f, 450.0f);
+    auto list = [](int count)
+    {
+      std::vector<RADIAL_ITEM> items;
+      for (int i = 0; i < count; i++)
+      {
+        items.push_back({"I" + std::to_string(i), 10 + i});
+      }
+      items[0].ITEMS = {{"a", 100}, {"b", 101, true, {{"c", 200}, {"d", 201}, {"e", 202}}}, {"f", 102}, {"g", 103}, {"h", 104}, {"i", 105}};
+      items[(size_t)count - 1].ITEMS = {{"x", 300}, {"y", 301}};
+      return items;
+    };
+    struct WAY { RADIAL_MENU::HAND HAND; const char *NAME; };
+    for (const WAY &way : {WAY{RADIAL_MENU::HAND::RIGHT, "right"}, WAY{RADIAL_MENU::HAND::LEFT, "left"}, WAY{RADIAL_MENU::HAND::BOTH, "both"}})
+    {
+      bool clear = true;                       // nothing in the hand's part
+      bool reachable = true;                   // every leaf chosen by going to it
+      int leaves = 0;
+      for (int count : {1, 2, 3, 5, 8, 12})
+      {
+        RADIAL_MENU menu;
+        menu.HANDED = way.HAND;
+        const std::vector<RADIAL_ITEM> items = list(count);
+        // Every item, by its place in its list, with its own items under it.
+        std::vector<std::vector<int>> paths;
+        std::vector<int> ids;
+        struct WALK
+        {
+          static void go(const std::vector<RADIAL_ITEM> &Items, std::vector<int> &Path, std::vector<std::vector<int>> &Paths, std::vector<int> &Ids)
+          {
+            for (size_t i = 0; i < Items.size(); i++)
+            {
+              Path.push_back((int)i);
+              Paths.push_back(Path);
+              Ids.push_back(Items[i].ITEMS.empty() ? Items[i].ID : 0);
+              go(Items[i].ITEMS, Path, Paths, Ids);
+              Path.pop_back();
+            }
+          }
+        };
+        std::vector<int> scratch;
+        WALK::go(items, scratch, paths, ids);
+        for (size_t n = 0; n < paths.size(); n++)
+        {
+          menu.open(items, press, low, high);
+          menu.update(press, true);
+          ImVec2 at = press;
+          // To the item through the ones that lead to it (a ring opens while the one before is under the pointer).
+          for (size_t depth = 1; depth <= paths[n].size(); depth++)
+          {
+            std::vector<int> step(paths[n].begin(), paths[n].begin() + (long)depth);
+            at = menu.spot(step);
+            const float dx = at.x - menu.middle().x, dy = at.y - menu.middle().y;
+            const bool in_hand = way.HAND == RADIAL_MENU::HAND::RIGHT ? (dx > 1.0f && dy > 1.0f)
+                                 : way.HAND == RADIAL_MENU::HAND::LEFT ? (dx < -1.0f && dy > 1.0f) : dy > 1.0f;
+            clear = clear && in_hand == false;
+            menu.update(at, true);
+          }
+          if (ids[n] != 0)
+          {
+            leaves++;
+            reachable = reachable && menu.update(at, false) == ids[n];
+          }
+        }
+      }
+      check(clear, (std::string("menu: ") + way.NAME + " handed, nothing is put where the hand covers it (any number of items, any depth)").c_str());
+      check(reachable && leaves > 20, (std::string("menu: ") + way.NAME + " handed, every item can still be chosen").c_str());
+
+      // Let go in the hand's part: nothing chosen.
+      RADIAL_MENU menu;
+      menu.HANDED = way.HAND;
+      menu.open(list(3), press, low, high);
+      menu.update(press, true);
+      const float across = way.HAND == RADIAL_MENU::HAND::LEFT ? -1.0f : 1.0f;
+      menu.update(ImVec2(press.x + across * 90.0f, press.y + 90.0f), true);
+      check(menu.path().empty() && menu.update(ImVec2(press.x + across * 90.0f, press.y + 90.0f), false) == 0, (std::string("menu: ") + way.NAME + " handed, let go where the hand is chooses nothing").c_str());
+    }
+    // Both hands: nothing below the press, so it can be as low as the area goes.
+    RADIAL_MENU menu;
+    menu.HANDED = RADIAL_MENU::HAND::BOTH;
+    menu.open(list(3), ImVec2(600.0f, 895.0f), low, high);
+    check(menu.middle().y > 890.0f, "menu: both handed, pressed at the bottom edge the ring stays where it was pressed");
+    RADIAL_MENU right;
+    right.HANDED = RADIAL_MENU::HAND::RIGHT;
+    right.open(list(3), ImVec2(600.0f, 895.0f), low, high);
+    check(right.middle().y < 800.0f, "menu: (and right handed still moves in from the edge)");
+  }
+
   // A long press on the console puts it up: Copy and Paste.
   {
     SCREEN = TERMINAL_SCREEN();
@@ -734,6 +830,27 @@ int main()
     check(was_open && menu.is_open() == false && has("not_8") == false, "menu: let go without moving does nothing");
     hold_and_choose(cell(40, 14), 0);
     check(clipboard() == "echo not_$((4+4))", "menu: with nothing selected, Copy is off");
+
+    // Both hands: the console's own menu is in the upper half only.  No touch: a long press opens nothing.
+    SCREEN = TERMINAL_SCREEN();
+    frames(5);
+    SCREEN.set_menu_hand(RADIAL_MENU::HAND::BOTH);
+    move(cell(40, 14));
+    button(true);
+    frames(35);
+    bool above = menu.is_open();
+    for (const std::vector<int> &item : {std::vector<int>{0}, std::vector<int>{1}})
+    {
+      above = above && menu.spot(item).y <= menu.middle().y + 1.0f;
+    }
+    button(false);
+    frames(5);
+    check(above, "menu: the console's menu, both handed, is drawn in the upper half");
+    SCREEN = TERMINAL_SCREEN();
+    frames(5);
+    SCREEN.set_long_press(false);
+    hold_and_choose(cell(40, 14), -1);
+    check(was_open == false, "menu: no touch, a long press opens no menu");
   }
 
   // The rings grow with their items, and a ring opened by letting go on its parent waits for taps.

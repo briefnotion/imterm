@@ -404,6 +404,9 @@ int main(int argc, char **argv)
   }
 
   TERMINAL_SCREEN terminal_screen;
+  terminal_screen.set_menu_hand(command_line.HANDED == COMMAND_LINE::HAND::LEFT ? RADIAL_MENU::HAND::LEFT
+                                : command_line.HANDED == COMMAND_LINE::HAND::BOTH ? RADIAL_MENU::HAND::BOTH : RADIAL_MENU::HAND::RIGHT);
+  terminal_screen.set_long_press(command_line.NO_TOUCH == false);
 
   // The look handed down to the ImGui apps that run in a console: the style and colours just set, again whenever they change.
   const auto share_theme = [&]()

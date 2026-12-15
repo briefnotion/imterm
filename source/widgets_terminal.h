@@ -117,6 +117,7 @@ class TERMINAL_SCREEN
   // A long press puts up the radial menu (radial_menu.h), round the finger; moving onto an item and letting go does it.
   //  What is in it is the user's (radial_config.h), kept in a file, and changed by the forms in radial_editor.h.
   RADIAL_MENU   MENU;
+  RADIAL_MENU::HAND MENU_HAND = RADIAL_MENU::HAND::RIGHT;
   RADIAL_CONFIG MENU_CONFIG;
   RADIAL_EDITOR MENU_EDITOR;
   bool          MENU_LOADED = false;                // (the file is read at the first long press)
@@ -258,6 +259,11 @@ class TERMINAL_SCREEN
 
   // Where the text (and an ImGui app's window) starts on the screen, as of the last frame.
   ImVec2 text_origin() const { return TEXT_ORIGIN; }
+  // The long press menu is drawn where the hand that holds the press does not cover it (see radial_menu.h): RIGHT (the default) leaves
+  //  the lower right empty, LEFT the lower left, BOTH the lower half.  Call set_long_press(false) for no menu at all: a long press is then
+  //  only a press held, and nothing comes of it.
+  void set_menu_hand(RADIAL_MENU::HAND Hand) { MENU_HAND = Hand; }
+  void set_long_press(bool On) { POINTER.LONG_PRESS_MS = On ? 500 : 0xFFFFFFFFul; }
   // Something the "internal" items of the menu can do besides Copy and Paste.  Key is what the file holds, Label what is shown.
   void add_action(const std::string &Key, const std::string &Label, std::function<void()> Run);
   RADIAL_CONFIG& menu_config() { return MENU_CONFIG; }

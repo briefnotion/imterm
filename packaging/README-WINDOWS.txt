@@ -27,6 +27,9 @@ A desktop icon for a Linux ImGui app
     imterm.exe --hold --title "Demo on Linux" ssh -t you@linuxbox "~/source/imterm/tools/imgui_demo"
   The window closes when the program ends; with --hold it stays, with what was said, if the program ends with an error.
 
+The long press menu is drawn where your hand does not cover it:
+    imterm.exe --right-handed (the default) | --left-handed | --both-handed (upper half only) | --no-touch (no long press menu)
+
 Where things are
 ----------------
   %LOCALAPPDATA%\imterm\imterm.log      what imterm printed (which OpenConsole it uses; any error)

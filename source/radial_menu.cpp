@@ -78,6 +78,34 @@ void RADIAL_MENU::open(std::vector<RADIAL_ITEM> Items, ImVec2 Press, ImVec2 Area
     return High - Low < reach * 2.0f ? (Low + High) * 0.5f : std::clamp(Value, Low + reach, High - reach);
   };
   MIDDLE = ImVec2(inside(Press.x, Area_Min.x, Area_Max.x), inside(Press.y, Area_Min.y, Area_Max.y));
+  if (HANDED == HAND::BOTH && OPEN)
+  {
+    // Nothing is drawn below the press, so it may be as low as the area goes.
+    MIDDLE.y = Area_Max.y - Area_Min.y < reach ? (Area_Min.y + Area_Max.y) * 0.5f : std::clamp(Press.y, Area_Min.y + reach, Area_Max.y);
+  }
+}
+
+void RADIAL_MENU::allowed(float &Start, float &Total) const
+{
+  switch (HANDED)
+  {
+    case HAND::RIGHT:                           // not the lower right: from straight down, round by the left and the top, to the right
+      Start = PI * 0.5f;
+      Total = PI * 1.5f;
+      break;
+    case HAND::LEFT:                            // not the lower left: from the left, over the top and down the right side, to straight down
+      Start = PI;
+      Total = PI * 1.5f;
+      break;
+    case HAND::BOTH:                            // the upper half: from the left, over the top, to the right
+      Start = PI;
+      Total = PI;
+      break;
+    case HAND::ALL:
+      Start = 0.0f;
+      Total = PI * 2.0f;
+      break;
+  }
 }
 
 RADIAL_MENU::ARC RADIAL_MENU::arc(const std::vector<int> &Path, int Level) const
@@ -89,10 +117,14 @@ RADIAL_MENU::ARC RADIAL_MENU::arc(const std::vector<int> &Path, int Level) const
     return ring;
   }
   ring.ITEMS = &ITEMS;
-  ring.SPAN = PI * 2.0f / (float)ITEMS.size();
-  ring.START = PI - ring.SPAN * 0.5f;
+  float allowed_start = 0.0f;
+  float allowed_total = 0.0f;
+  allowed(allowed_start, allowed_total);
+  const bool whole = HANDED == HAND::ALL;
+  ring.SPAN = allowed_total / (float)ITEMS.size();
+  ring.START = whole ? PI - ring.SPAN * 0.5f : allowed_start;
   // A ring is a ring's width across, and goes far enough out for its items to each be that wide along it.
-  ring.INNER = std::max(HOLE, (float)ITEMS.size() * WIDTH / (PI * 2.0f) - WIDTH * 0.5f);
+  ring.INNER = std::max(HOLE, (float)ITEMS.size() * WIDTH / allowed_total - WIDTH * 0.5f);
   ring.OUTER = ring.INNER + WIDTH;
 
   // Each ring further out: the items of the one before, next to it.
@@ -110,11 +142,18 @@ RADIAL_MENU::ARC RADIAL_MENU::arc(const std::vector<int> &Path, int Level) const
     // Each about a ring's width and a bit along, as far as they go round.
     const float count = (float)next.ITEMS->size();
     const float along = WIDTH * 1.2f;
-    next.INNER = std::max(ring.OUTER, count * along / (PI * 2.0f) - WIDTH * 0.5f);
+    next.INNER = std::max(ring.OUTER, count * along / allowed_total - WIDTH * 0.5f);
     next.OUTER = next.INNER + WIDTH;
     const float radius = next.INNER + WIDTH * 0.5f;
-    next.SPAN = std::min(PI * 2.0f / count, along / radius);
+    next.SPAN = std::min(allowed_total / count, along / radius);
     next.START = towards - next.SPAN * count * 0.5f;
+    if (whole == false)
+    {
+      // Kept inside where rings may be: slid back along the ring if it would reach into the hand's part.
+      const float width = next.SPAN * count;
+      const float from_start = std::clamp(towards - allowed_start - width * 0.5f, 0.0f, std::max(0.0f, allowed_total - width));
+      next.START = allowed_start + from_start;
+    }
     ring = next;
   }
   return ring;

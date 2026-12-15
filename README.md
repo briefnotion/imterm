@@ -1,6 +1,6 @@
 # imterm
 
-**Version 1.0.0.**  It runs and is in daily use, on Linux and on Windows.  It is still young, so expect some rough edges and missing features (see *Not done yet*).
+**Version 1.1.0.**  It runs and is in daily use, on Linux and on Windows.  It is still young, so expect some rough edges and missing features (see *Not done yet*).
 
 A terminal emulator drawn with [Dear ImGui](https://github.com/ocornut/imgui).  One window, up to nine terminals side by side, made for a small
 touch screen and usable with a mouse and keyboard.
@@ -84,6 +84,12 @@ you let go on it, and from then on the menu waits for taps (the finger is up alr
 make an item in that ring, **Edit** lists everything with Edit, Up, Down and Delete (Delete asks once more) and a **+ Command** and
 **+ Internal** at the end of each list.  The forms take the keyboard, and the screen behind them is darkened.  At most 16 items in a
 ring, and three rings deep.
+
+**Which hand.**  The hand that holds the press covers what is under and beside it, so the ring leaves that part empty: **`--right-handed`**
+(the default) leaves the lower right, **`--left-handed`** the lower left, **`--both-handed`** the whole lower half (the ring is then a half
+ring over the finger, and can be pressed at the bottom edge of the window).  The items spread over the rest, and the rings of a deeper level
+are kept out of the hand's part too.  **`--no-touch`** has no long press menu at all: a long press is only a press held (the swipes are as
+they were).  Give one hand at most (two different ones are refused).
 
 There are two kinds of item.  An **internal** one does something the program has: Copy, Paste, Corpo (switches corpo mode, with its fade) and Theme (a window
 to choose the color corpo mode uses), as in rasfled (the menu starts as Copy and Paste; add the others with the **+**); its name is the action's.  A **command** types at the console's prompt, and has
@@ -197,7 +203,7 @@ one), beside `imterm.exe`, `%LOCALAPPDATA%\imterm\openconsole`, the copy vtmux k
 one beside the Windows Terminal it runs in.  Fonts are Consolas, Segoe UI Symbol and MS Gothic (from Windows); the radial menu's file is
 `%APPDATA%\imterm\radial_menu.json`.  An ImGui app run on a Linux machine through `ssh.exe` in a console is meant to be drawn by imterm.
 
-**Starting straight into a program.**  `imterm [--title TEXT] [--hold] [--] [program [arguments...]]` (on Linux too): the first console runs the
+**Starting straight into a program.**  `imterm [--title TEXT] [--hold] [--right-handed | --left-handed | --both-handed | --no-touch] [--] [program [arguments...]]` (on Linux too): the first console runs the
 program instead of the shell, and the window closes when it ends.  `--hold` keeps the console, with what the program said and a note, if it
 ends with an error, until a key is pressed (so a failed ssh can be read).  With this, a desktop shortcut can open an ImGui app that runs on
 a Linux machine, drawn by the Windows imterm:
