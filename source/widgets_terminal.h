@@ -70,6 +70,9 @@ class TERMINAL_SCREEN
   // The room for text in a console panel, set by display() for display_terminal().
   ImVec2 AREA = ImVec2(0.0f, 0.0f);
 
+  // Whether a console panel has a border (see set_panel_border).
+  bool PANEL_BORDER = true;
+
   // Sliding between consoles (as vtmux does it).  The consoles sit side by side in a row, in tab order, and the view is a place on that
   //  row: 1.0 is the second console, 1.4 is part of the way to the third.
   ANIMATE_VALUE SLIDE;                  // The place on the row.
@@ -267,6 +270,10 @@ class TERMINAL_SCREEN
   //  only a press held, and nothing comes of it.
   void set_menu_hand(RADIAL_MENU::HAND Hand) { MENU_HAND = Hand; }
   void set_long_press(bool On) { POINTER.LONG_PRESS_MS = On ? 500 : 0xFFFFFFFFul; }
+  // The console panel is drawn with the program's border (the default: rasfled's look, where the console is one panel among others).
+  //  A program whose whole window is the console, such as imterm, calls set_panel_border(false): the border would only repeat the window's edge.
+  //  (Without a border a panel has no padding of its own: the window that holds it supplies it.)
+  void set_panel_border(bool On) { PANEL_BORDER = On; }
   // Something the "internal" items of the menu can do besides Copy and Paste.  Key is what the file holds, Label what is shown.
   void add_action(const std::string &Key, const std::string &Label, std::function<void()> Run);
   RADIAL_CONFIG& menu_config() { return MENU_CONFIG; }

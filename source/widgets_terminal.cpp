@@ -2223,7 +2223,7 @@ void TERMINAL_SCREEN::display(system_data &sdSysData)
       auto panel = [&](const std::string &Name, float X, float Y, TERMINAL &Term)
       {
         ImGui::SetCursorPos(ImVec2(std::round(X), std::round(Y)));
-        if (ImGui::BeginChild(Name.c_str(), panel_size, true, ImGuiWindowFlags_NoInputs | sdSysData.SCREEN_DEFAULTS.flags_c))
+        if (ImGui::BeginChild(Name.c_str(), panel_size, PANEL_BORDER, ImGuiWindowFlags_NoInputs | sdSysData.SCREEN_DEFAULTS.flags_c))
         {
           AREA = ImGui::GetContentRegionAvail();
           display_terminal(sdSysData, Term);

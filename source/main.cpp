@@ -42,6 +42,35 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+// (Not <dwmapi.h>: it pulls in rpcndr.h, which defines "byte", and that clashes with std::byte under "using namespace std".  The one
+//  function wanted is declared here; it is in dwmapi.lib.)
+extern "C" __declspec(dllimport) HRESULT __stdcall DwmSetWindowAttribute(HWND Window, DWORD Attribute, LPCVOID Value, DWORD Size);
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>      // (glfwGetWin32Window)
+
+// The title bar is Windows' own, not ours.  Follow the user's app theme (Settings > Personalization > Colors), as Calculator does: a dark
+// bar when apps are dark.  (Read once, at start.)
+static void match_title_bar_to_windows_theme(GLFWwindow *Window)
+{
+  DWORD light = 1;
+  DWORD size = sizeof(light);
+  if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme",
+                   RRF_RT_REG_DWORD, nullptr, &light, &size) != ERROR_SUCCESS)
+  {
+    return;       // (no setting: leave Windows' default)
+  }
+  const HWND hwnd = glfwGetWin32Window(Window);
+  if (hwnd == nullptr)
+  {
+    return;
+  }
+  const BOOL dark = (light == 0) ? TRUE : FALSE;
+  // 20 is DWMWA_USE_IMMERSIVE_DARK_MODE (Windows 10 20H1 and later, and 11); builds before that used 19.
+  if (FAILED(DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark))))
+  {
+    DwmSetWindowAttribute(hwnd, 19, &dark, sizeof(dark));
+  }
+}
 #endif
 
 #ifndef GL_CLAMP_TO_EDGE
@@ -345,6 +374,9 @@ int main(int argc, char **argv)
     glfwTerminate();
     return 2;
   }
+#ifdef _WIN32
+  match_title_bar_to_windows_theme(window);
+#endif
   glfwSetWindowSizeLimits(window, 300, 150, GLFW_DONT_CARE, GLFW_DONT_CARE);
   glfwMakeContextCurrent(window);
   glfwSwapInterval(1);
@@ -408,6 +440,7 @@ int main(int argc, char **argv)
   terminal_screen.set_menu_hand(command_line.HANDED == COMMAND_LINE::HAND::LEFT ? RADIAL_MENU::HAND::LEFT
                                 : command_line.HANDED == COMMAND_LINE::HAND::BOTH ? RADIAL_MENU::HAND::BOTH : RADIAL_MENU::HAND::RIGHT);
   terminal_screen.set_long_press(command_line.NO_TOUCH == false);
+  terminal_screen.set_panel_border(false);       // (the console is the whole window: a border would only repeat its edge)
 
   // The look handed down to the ImGui apps that run in a console: the style and colours just set, again whenever they change.
   const auto share_theme = [&]()
@@ -584,9 +617,9 @@ int main(int argc, char **argv)
       ImGui::PopFont();
 
       const ImGuiStyle &style = ImGui::GetStyle();
-      glfwSetWindowSize(window,       // (the padding twice: the window's, and the console panel's inside its border)
-                        (int)(cell_w * TERMINAL::DEFAULT_COLS + style.WindowPadding.x * 4.0f + 1.0f),
-                        (int)(cell_h * TERMINAL::DEFAULT_ROWS + style.WindowPadding.y * 4.0f + 1.0f));
+      glfwSetWindowSize(window,       // (the window's padding twice: left and right, top and bottom; the panel has no border or padding of its own)
+                        (int)(cell_w * TERMINAL::DEFAULT_COLS + style.WindowPadding.x * 2.0f + 1.0f),
+                        (int)(cell_h * TERMINAL::DEFAULT_ROWS + style.WindowPadding.y * 2.0f + 1.0f));
       window_fitted = true;
     }
 

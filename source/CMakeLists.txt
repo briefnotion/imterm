@@ -87,7 +87,7 @@ target_link_libraries(imterm PRIVATE
 
 if(WIN32)
   target_sources(imterm PRIVATE imterm.rc)       # the icon
-  target_link_libraries(imterm PRIVATE shell32 user32)   # (CommandLineToArgvW, MessageBox)
+  target_link_libraries(imterm PRIVATE shell32 user32 dwmapi)   # (CommandLineToArgvW, MessageBox, the dark title bar)
   target_compile_definitions(imterm PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
   # A window program, so that no console box opens behind it when it is started from Explorer.  (Its messages go to
   #  %LOCALAPPDATA%\imterm\imterm.log: see main.cpp.)  main() stays the entry point.
