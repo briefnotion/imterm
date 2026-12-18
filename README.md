@@ -1,6 +1,6 @@
 # imterm
 
-**Version 1.2.0.**  It runs and is in daily use, on Linux and on Windows.  It is still young, so expect some rough edges and missing features (see *Not done yet*).
+**Version 1.2.1.**  It runs and is in daily use, on Linux and on Windows.  It is still young, so expect some rough edges and missing features (see *Not done yet*).
 
 A terminal emulator drawn with [Dear ImGui](https://github.com/ocornut/imgui).  One window, up to nine terminals side by side, made for a small
 touch screen and usable with a mouse and keyboard.
