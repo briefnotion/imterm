@@ -41,7 +41,8 @@
 // True if this program runs in an imterm console that can draw it.  Call before anything else.
 IMGUI_IMPL_API bool ImGui_ImplImterm_Detect();
 
-// Claim vertical drags for the app (so that imterm does not take a swipe up or down for its own: a list the app scrolls by dragging).  Before Init.
+// Claim vertical drags for the app, so that an older host does not take a swipe up or down for its own.  Newer hosts keep every swipe for
+//  themselves and ignore this: an app scrolls by a drag that is not a flick.  Before Init.
 IMGUI_IMPL_API void ImGui_ImplImterm_ClaimVerticalDrags(bool Claim);
 
 // The console's theme (imterm_theme.h): rasfled's colours and style, as they are now, handed down through imterm.  By default ImGui's style is set from

@@ -104,7 +104,10 @@ class IMGUI_LAYER
   struct POINTER_STATE
   {
     int BUTTONS = 0;                // the buttons the app was told are down (bits: 1 left, 2 right, 4 middle)
-    bool SUPPRESSED = false;        // the left button went to a swipe or the menu: the app hears no more of this press
+    bool RELEASE_DUE = false;       // a tap was told as a press: its release follows a moment later
+    unsigned long RELEASE_AT = 0;   // when (program time, ms), and where
+    int RELEASE_X = 0;
+    int RELEASE_Y = 0;
     bool INSIDE = false;            // the app was told where the pointer is
     int X = -1;
     int Y = -1;

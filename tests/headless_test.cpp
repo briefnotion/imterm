@@ -2023,24 +2023,42 @@ int main()
     click(500, 300);                                 // nowhere
     check((count_of("button 1") == 1 && count_of("button 2") == 0), "app: a click that is not on the button does not press it");
 
+    // A press is held back until it is known what it is.  A tap reaches the app when the button comes up.
+    {
+      const int held_before = count_of("button held");
+      point(100, 55);
+      io.AddMouseButtonEvent(0, true);  frames(5, 20);
+      check(count_of("button held") == held_before, "app: a finger still down is not yet told (it may be a swipe or a long press)");
+      io.AddMouseButtonEvent(0, false); frames(10, 20);
+      check(count_of("button held") == held_before + 1 && count_of("button 2") == 1, "app: and is a click when it lifts");
+
+      // A slow drag is told once it has gone on too long to be a swipe, from where it began.
+      point(100, 55);
+      io.AddMouseButtonEvent(0, true);  frames(2, 20);
+      point(130, 55);
+      frames(14, 25);
+      check(count_of("button held") == held_before + 2, "app: a slow drag that began on the button holds it, while still down");
+      io.AddMouseButtonEvent(0, false); frames(10, 20);
+      check(count_of("button 3") == 1, "app: and let go on it, presses it");
+    }
+
+    // A swipe or a long press is never told at all.
+    const int held_so_far = count_of("button held");
+
     // A press that the console takes (a swipe) is not a click.
     point(100, 55);
     io.AddMouseButtonEvent(0, true);  frames(1, 10);
     io.AddMousePosEvent(origin.x + 260, origin.y + 55);  frames(1, 10);
     io.AddMouseButtonEvent(0, false); frames(10, 20);
-    check((count_of("button 1") == 1 && count_of("button 2") == 0), "app: a swipe that began on its button is not a click");
+    check(count_of("button held") == held_so_far && count_of("button 4") == 0, "app: a swipe that began on its button is not told to it at all");
 
     // A long press is the console's (its menu): held on the button and let go over it, the app must not take it for a click.
     point(100, 55);
     io.AddMouseButtonEvent(0, true);  frames(45, 20);
     io.AddMouseButtonEvent(0, false); frames(10, 20);
     {
-      // (While the menu is up, with the button let go: the app must not still think it is held.)
-      const std::string all = log_text();
-      const size_t held = all.rfind("button held");
-      const size_t let_go = all.rfind("button let go");
-      check(count_of("button ") >= 1 && held != std::string::npos && let_go != std::string::npos && let_go > held,
-            "app: a long press on its button is cancelled for it (not held, not a click)");
+      // (It never heard of the press.)
+      check(count_of("button held") == held_so_far && count_of("button 4") == 0, "app: a long press on its button is not told to it at all");
     }
     click(700, 450);                                  // (closes the menu, if it is still open; and is nothing to the app)
     frames(10);
@@ -2066,7 +2084,7 @@ int main()
     check(log_text().find("bye") != std::string::npos, "app: Ctrl+C asked it to end, and it said bye");
     check(layer.active() == false, "app: and the text is back");
 
-    // A swipe up or down is the console's (it asks before closing), unless the app says it takes vertical drags.
+    // A swipe up or down is the console's (it asks before closing), whatever the app says about vertical drags.
     {
       SD.add_terminal();
       frames(20);
@@ -2115,7 +2133,9 @@ int main()
       start_probe(true);
       check(first.active() && first.claims_vertical(), "app: (an app that claims them)");
       swipe_up();
-      check(asking() == false, "app: a swipe up on an app that claims vertical drags is left to the app");
+      check(asking(), "app: a swipe up on an app that claims vertical drags is the console's all the same");
+      press(ImGuiKey_Escape);
+      frames(5);
       stop_probe();
 
       while (SD.TERMINAL_THREADS.size() > 1) { SD.TERMINAL_THREADS.pop_back(); }

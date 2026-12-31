@@ -1,6 +1,6 @@
 # imterm
 
-**Version 1.2.1.**  It runs and is in daily use, on Linux and on Windows.  It is still young, so expect some rough edges and missing features (see *Not done yet*).
+**Version 1.3.0.**  It runs and is in daily use, on Linux and on Windows.  It is still young, so expect some rough edges and missing features (see *Not done yet*).
 
 A terminal emulator drawn with [Dear ImGui](https://github.com/ocornut/imgui).  One window, up to nine terminals side by side, made for a small
 touch screen and usable with a mouse and keyboard.
@@ -135,6 +135,7 @@ within half a second, or the press is a long one and brings up the menu.  These 
 
 **Programs that ask for the mouse** (htop, mc, vim with `mouse=a`) get taps, drags, the right and middle buttons and the wheel.  Hold
 `Shift` to keep them from it, to select there (there is no way to do that by touch alone).  Long presses and swipes are never passed on.
+A program drawn with Dear ImGui (below) gets a tap when the finger lifts, and a drag a quarter second after it starts.
 
 ## Layout
 
@@ -319,8 +320,9 @@ custom draw callbacks, extra operating-system windows (viewports) and video do n
     ImGui_ImplImterm_WaitEvent(500);          // sleeps until the console says something (or this long); skip it for an app that animates
     ImGui_ImplImterm_QuitRequested();         // Ctrl+C, hangup or terminate
 
-`ImGui_ImplImterm_CreateTexture/UpdateTexture/DestroyTexture` make pictures of your own for `ImGui::Image`; `ClaimVerticalDrags` says the app
-uses up and down drags itself (a swipe up or down is otherwise the console's: it asks before closing).  The demo, `tools/imgui_demo.cpp`, does
+`ImGui_ImplImterm_CreateTexture/UpdateTexture/DestroyTexture` make pictures of your own for `ImGui::Image`.  Swipes, up and down too, and long
+presses are the console's: a program scrolls or pans by a drag that is not a flick.  (`ClaimVerticalDrags`, which used to keep up and down swipes
+for the app, is still there for older hosts and does nothing here.)  The demo, `tools/imgui_demo.cpp`, does
 all of it, in the console and in a window with the same code: `tools/build_demo.sh <output folder>` builds it (and `imterm_layer_send`), then run
 it from imterm's shell; `env -u IMTERM_IMGUI imgui_demo` or `imgui_demo --window` opens its own window.
 
@@ -342,9 +344,10 @@ layer.  Packed strings are unpacked to the size they say, no bigger than 32 MiB,
 heartbeat for 5 s; ten wrong frames in a row; the console closes; or the user picks **Leave app** in the radial menu (always there while an app
 shows, so a stuck app cannot trap the console).  After Leave app what the app sends is ignored until it says hello again.  Once the layer has ended the console sends the app nothing more (a change of colours or of window size would otherwise be printed at the prompt, by the tty); the theme is sent at most ten times a second while colours fade.  The library's `Shutdown` reads off and drops what the console sent in its last moments, so an app should be built with the current library (one built before 2026-12-15 can leave a single stray message at the prompt if it quits at the very moment of a change).
 
-**Touch and mouse.**  With an app showing, a press goes to the app at once.  The gesture still runs: a long press opens the menu and a left or
-right swipe is the console's (and an up or down swipe, unless the app claimed those), and the app is sent a cancel so that it does not count
-that press as a click.  While the menu is open the pointer is the menu's.
+**Touch and mouse.**  With an app showing, a long press (the menu) and a swipe any way are the console's, so a press of the left button is
+held back until it is known what it is.  A tap reaches the app when the finger lifts (its release 50 ms after its press); a drag once it has gone
+on for a quarter second, from where it began; a swipe or a long press never does.  The right and middle buttons and the wheel go at once.  While
+the menu is open the pointer is the menu's.
 
 **Asking, for ssh.**  The environment variable `IMTERM_IMGUI` does not cross ssh, so with none the library writes `ESC _ I ? ESC \` and waits at
 most 300 ms for `ESC _ I ! version;width;height;cell width;cell height ESC \`.  Another terminal ignores the question and the app opens its own

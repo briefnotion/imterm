@@ -379,6 +379,12 @@ bool take_one(CLOCK::time_point Now)
       in.erase(0, 3);
       return true;
     }
+    if (next == 0x1B)                             // an Escape key, with a sequence right behind it
+    {
+      tap_key(ImGuiKey_Escape, 0);
+      in.erase(0, 1);
+      return true;
+    }
     // ESC and a character: that character with Alt held.
     const int ch = (unsigned char)next;
     in.erase(0, 2);

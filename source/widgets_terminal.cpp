@@ -1145,9 +1145,10 @@ void TERMINAL_SCREEN::layer_tell_size(TERMINAL &Term, ImVec2 Size, float Cell_W,
   }
 }
 
-// The pointer while an ImGui app shows: where it is, the buttons and the wheel go to the app as they happen, in pixels from the top left of
-//  its window.  The gestures are still watched: a long press (the menu) and a swipe belong to the console, and the app is told the press
-//  was cancelled.  A swipe up or down is left to an app that takes vertical drags itself.
+// The pointer while an ImGui app shows: where it is, the buttons and the wheel go to the app, in pixels from the top left of its window.
+//  The gestures are the console's: a long press (the menu) and a swipe any way.  So a press of the left button is held back until it
+//  is known what it is.  A tap reaches the app when the finger lifts; a drag once it has gone on too long to be a swipe, from where it
+//  began; a swipe or a long press never does, nor does the pointer's way while they are made.
 void TERMINAL_SCREEN::layer_pointer(system_data &sdSysData, TERMINAL &Term, bool Hovered, bool Active)
 {
   const ImGuiIO &io = ImGui::GetIO();
@@ -1156,16 +1157,50 @@ void TERMINAL_SCREEN::layer_pointer(system_data &sdSysData, TERMINAL &Term, bool
   IMGUI_LAYER::POINTER_STATE &state = layer.POINTER;
 
   auto event = [&](const std::string &Body) { return Term.send_event("\x1b_I" + Body + "\x1b\\"); };
+  auto local_x = [&](float X) { return (int)std::lround(X - TEXT_ORIGIN.x); };
+  auto local_y = [&](float Y) { return (int)std::lround(Y - TEXT_ORIGIN.y); };
+  // A button going down (d) or up (u): the message says where, too.
+  auto button_event = [&](const char *Kind, int Button, int X, int Y)
+  {
+    if (event(std::string(Kind) + ";" + std::to_string(Button) + ";" + std::to_string(X) + ";" + std::to_string(Y)) == false)
+    {
+      return false;
+    }
+    state.INSIDE = true;
+    state.X = X;
+    state.Y = Y;
+    return true;
+  };
+  auto press_left = [&](int X, int Y)
+  {
+    if (button_event("d", 0, X, Y))
+    {
+      state.BUTTONS |= 1;
+    }
+  };
+  auto release_left = [&](int X, int Y)
+  {
+    if (state.BUTTONS & 1)
+    {
+      button_event("u", 0, X, Y);
+      state.BUTTONS &= ~1;
+    }
+    state.RELEASE_DUE = false;
+  };
+  // The press under way is not the app's (any longer).
   auto cancel = [&]()
   {
     if (state.BUTTONS & 1)
     {
       event("c");
+      state.INSIDE = false;                           // (the app forgets where the pointer is)
     }
     state.BUTTONS &= ~1;
-    state.SUPPRESSED = true;
+    state.RELEASE_DUE = false;
+    POINTER.cancel();
   };
 
+  bool swiped = false;
   POINTER_EVENTS.clear();
   POINTER.update(time, Active && ImGui::IsMouseDown(ImGuiMouseButton_Left), io.MousePos.x, io.MousePos.y, POINTER_EVENTS);
   for (const POINTER_GESTURE::EVENT &gesture : POINTER_EVENTS)
@@ -1177,32 +1212,28 @@ void TERMINAL_SCREEN::layer_pointer(system_data &sdSysData, TERMINAL &Term, bool
     }
     else if (gesture.WHAT == POINTER_GESTURE::KIND::SWIPE)
     {
-      const bool vertical = gesture.WAY == POINTER_GESTURE::DIRECTION::UP || gesture.WAY == POINTER_GESTURE::DIRECTION::DOWN;
-      if (vertical == false || layer.claims_vertical() == false)
-      {
-        cancel();
-        swipe(sdSysData, gesture.WAY);
-      }
+      swiped = true;
+      cancel();
+      swipe(sdSysData, gesture.WAY);
     }
   }
 
+  const bool menu_was_open = MENU.is_open();          // (the lift that closes it is not a tap for the app)
   menu_terminal(sdSysData, &Term, Active && ImGui::IsMouseDown(ImGuiMouseButton_Left), Active);
-  if (MENU.is_open())
+  if (menu_was_open || MENU.is_open())
   {
     cancel();
     return;                                           // the pointer is the menu's
   }
-  if (ImGui::IsMouseDown(ImGuiMouseButton_Left) == false)
-  {
-    state.SUPPRESSED = false;
-  }
 
-  const int x = (int)std::lround(io.MousePos.x - TEXT_ORIGIN.x);
-  const int y = (int)std::lround(io.MousePos.y - TEXT_ORIGIN.y);
+  const int x = local_x(io.MousePos.x);
+  const int y = local_y(io.MousePos.y);
   const bool inside = Hovered || state.BUTTONS != 0;
+  // A press not yet known for what it is, or one that is the console's.
+  const bool holding = Active && ImGui::IsMouseDown(ImGuiMouseButton_Left) && (state.BUTTONS & 1) == 0;
 
   // Where it is (before a press, so the app knows where the press is).
-  if (inside && (state.INSIDE == false || x != state.X || y != state.Y))
+  if (holding == false && swiped == false && inside && (state.INSIDE == false || x != state.X || y != state.Y))
   {
     if (event("m;" + std::to_string(x) + ";" + std::to_string(y)))
     {
@@ -1219,23 +1250,64 @@ void TERMINAL_SCREEN::layer_pointer(system_data &sdSysData, TERMINAL &Term, bool
     }
   }
 
-  // The buttons: left, right, middle (ImGui's numbers, and the app's).
-  for (int button = 0; button < 3; button++)
+  // The left button, as the gesture becomes known.  A tap's release follows its press a moment later: an app sent both at once could
+  //  take one now and the other only when something next woke it.
+  if (state.RELEASE_DUE && time >= state.RELEASE_AT)
+  {
+    release_left(state.RELEASE_X, state.RELEASE_Y);
+  }
+  auto release_soon = [&](int X, int Y)
+  {
+    state.RELEASE_DUE = true;
+    state.RELEASE_AT = time + 50;
+    state.RELEASE_X = X;
+    state.RELEASE_Y = Y;
+  };
+  bool pressed_now = false;
+  for (const POINTER_GESTURE::EVENT &gesture : POINTER_EVENTS)
+  {
+    const int gx = local_x(gesture.X);
+    const int gy = local_y(gesture.Y);
+    if (gesture.WHAT == POINTER_GESTURE::KIND::TAP || gesture.WHAT == POINTER_GESTURE::KIND::DRAG_BEGIN)
+    {
+      if (state.RELEASE_DUE)
+      {
+        release_left(state.RELEASE_X, state.RELEASE_Y);       // (the tap before this one: finish it first)
+      }
+      press_left(gx, gy);
+      pressed_now = true;
+      if (gesture.WHAT == POINTER_GESTURE::KIND::TAP)
+      {
+        release_soon(gx, gy);
+      }
+    }
+    else if (gesture.WHAT == POINTER_GESTURE::KIND::DRAG_END)
+    {
+      if (pressed_now)
+      {
+        release_soon(gx, gy);                         // (a short, quick one: all of it is told at its end)
+      }
+      else
+      {
+        release_left(gx, gy);
+      }
+    }
+  }
+
+  // The right and middle buttons are no gesture's: as they happen.
+  for (int button = 1; button < 3; button++)
   {
     const int bit = 1 << button;
     if ((state.BUTTONS & bit) == 0)
     {
-      if (Hovered && ImGui::IsMouseClicked(button) && (button != 0 || state.SUPPRESSED == false))
+      if (Hovered && ImGui::IsMouseClicked(button) && button_event("d", button, x, y))
       {
-        if (event("d;" + std::to_string(button) + ";" + std::to_string(x) + ";" + std::to_string(y)))
-        {
-          state.BUTTONS |= bit;
-        }
+        state.BUTTONS |= bit;
       }
     }
     else if (ImGui::IsMouseDown(button) == false)
     {
-      event("u;" + std::to_string(button) + ";" + std::to_string(x) + ";" + std::to_string(y));
+      button_event("u", button, x, y);
       state.BUTTONS &= ~bit;
     }
   }

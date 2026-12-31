@@ -45,9 +45,10 @@ back up. A change to the look is made in the host, and every program follows.
 - **Sizes are pixels of the host's screen.** What the console tells you is the size of its window in pixels; `io.DisplaySize` is that, and it
   changes when the console's window does. The host's style sizes (rounding, scrollbar) are chosen for its screen (a touch screen in the car), so
   they are right for you too.
-- **Touch is a mouse click.** A finger arrives as the left button. A long press and a swipe left or right belong to the console (it takes them and
-  tells you the press was cancelled). A swipe up or down is the console's too unless you claim vertical drags (`ImGui_ImplImterm_ClaimVerticalDrags(true)`,
-  for a list you scroll by dragging).
+- **Touch is a mouse click.** A finger arrives as the left button. A long press and a swipe any way belong to the console: you never see them. You
+  get a tap when the finger lifts, and a drag a quarter second after it starts, from where it began. So scroll and pan by dragging, act on release
+  (as ImGui's buttons do), and do not count on a press being told while the finger rests. (`ImGui_ImplImterm_ClaimVerticalDrags` kept up and down
+  swipes for the app on older hosts; newer ones ignore it.)
 - **Draw only when something changed, and sleep otherwise.** The library sends a frame only when it differs, and `WaitEvent(ms)` sleeps until the
   console says something. Pass a short time only while something animates. Over ssh every frame is bytes.
 - **Never block the main loop** on the network, a file or a child program: do it in a thread and take the result in `frame()`. The console can
