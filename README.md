@@ -272,6 +272,26 @@ ImGui's windows, panels and buttons are colored by rasfled's `SCREEN4::set_scree
 the start and while colors fade, with rasfled's rounded corners.  Panel borders are its dim background blue (the theme's shade in
 corpo mode).
 
+## Settings
+
+A long press menu item, **Settings**, opens a window for the size of things: the **text**, the **scrollbars**, the **buttons** and the **space
+between** things.  Two presets start it off: **Touch** (big, with a wide scrollbar: the look imterm has always had) and **Mouse and keyboard**
+(smaller, with the scrollbar Windows makes, 17 pixels, and buttons only as high as they need to be).  With nothing chosen, Windows starts with
+Mouse and keyboard and anything else with Touch.  Changes show at once, in imterm and in the ImGui apps that run in it.  **Save** keeps them in
+`settings.json` beside `radial_menu.json` (`~/.config/imterm/`, or `%APPDATA%\imterm\` on Windows); closing the window without saving puts back what
+was kept; **Defaults** gives the platform's preset.  The file is JSON, and any key can be left out (it then takes the preset's value):
+
+```
+{"version": 1, "preset": "mouse", "text": 16, "scrollbar": 17, "button": 1.7, "spacing": 0.75}
+```
+
+Every number is held to what is usable (text 10 to 32 pixels, scrollbar 8 to 40, button 1.2 to 4 text heights, spacing 0.5 to 2), so no file can
+make a window that cannot be used.  The button height goes to the apps as part of the theme (`THEME::button_height(own)`, see
+`imterm_remote/STANDARD.md`).  rasfled has none of this: its look is its own, and apps run inside it keep using their own sizes.
+
+The first time (no `radial_menu.json` yet) the menu has Settings in it.  A menu you made earlier is left as it is: add the item with the menu editor
+(the **+** in the ring, then Edit, then **+ Internal** and Settings).
+
 ## Corpo mode
 
 A third look, from rasfled: only white, a theme color and black (with the shades between).  rasfled's objects each name the color they

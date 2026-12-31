@@ -32,6 +32,7 @@
 #include "widgets_terminal.h"
 #include "command_line.h"
 #include "theme_build.h"
+#include "settings.h"
 #include "font_files.h"
 
 #ifdef _WIN32
@@ -148,6 +149,127 @@ static void draw_theme_window(system_data &sdSysData, bool &Open)
     }
   }
   ImGui::End();
+}
+
+// The Settings window (settings.h): the size of the text, scrollbars and buttons, and the room between things, for imterm and the apps in it.
+//  Changes show at once.  Save keeps them in the file; closing the window without saving puts back what was kept.
+struct SETTINGS_WINDOW
+{
+  bool OPEN = false;
+  imterm_settings::SETTINGS LIVE;       // what the screen has now
+  imterm_settings::SETTINGS SAVED;      // what the file has (or what there is when the user has chosen nothing)
+  std::string PATH;                     // the file
+  std::string NOTE;                     // what happened last (saved, could not save)
+  bool APPLY = false;                   // LIVE has changed: the main loop applies it before the next frame
+};
+
+static void draw_settings_window(SETTINGS_WINDOW &W, bool &Theme_Window_Open)
+{
+  using namespace imterm_settings;
+  ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x * 0.5f, ImGui::GetIO().DisplaySize.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+  bool open = true;
+  if (ImGui::Begin("Settings", &open, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize |
+                                      ImGuiWindowFlags_NoCollapse))
+  {
+    const float unit = ImGui::GetFontSize();
+    const bool dirty = W.LIVE != W.SAVED;
+
+    ImGui::TextUnformatted("Look for a screen with:");
+    const struct { const char *LABEL; const char *NAME; } presets[] = {{"Touch", "touch"}, {"Mouse and keyboard", "mouse"}};
+    for (int i = 0; i < 2; i++)
+    {
+      const bool chosen = W.LIVE.PRESET == presets[i].NAME;
+      if (i > 0)
+      {
+        ImGui::SameLine();
+      }
+      if (chosen)
+      {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+      }
+      if (ImGui::Button(presets[i].LABEL, ImVec2(unit * 11.0f, unit * 2.2f)))
+      {
+        W.LIVE = preset(presets[i].NAME);
+        W.APPLY = true;
+      }
+      if (chosen)
+      {
+        ImGui::PopStyleColor();
+      }
+    }
+    ImGui::Spacing();
+
+    SETTINGS edit = W.LIVE;
+    ImGui::PushItemWidth(unit * 14.0f);
+    ImGui::SliderFloat("Text size", &edit.TEXT, TEXT_MIN, TEXT_MAX, "%.0f px");
+    ImGui::SliderFloat("Scrollbar width", &edit.SCROLLBAR, SCROLLBAR_MIN, SCROLLBAR_MAX, "%.0f px");
+    char button_text[48];
+    snprintf(button_text, sizeof(button_text), "%.1f x text (%d px)", (double)edit.BUTTON, (int)edit.button_height());
+    ImGui::SliderFloat("Button height", &edit.BUTTON, BUTTON_MIN, BUTTON_MAX, button_text);
+    ImGui::SliderFloat("Space between", &edit.SPACING, SPACING_MIN, SPACING_MAX, "%.2f");
+    ImGui::PopItemWidth();
+    edit.TEXT = std::round(edit.TEXT);
+    edit.SCROLLBAR = std::round(edit.SCROLLBAR);
+    edit.BUTTON = std::round(edit.BUTTON * 10.0f) / 10.0f;
+    edit.SPACING = std::round(edit.SPACING * 100.0f) / 100.0f;
+    if (edit.TEXT != W.LIVE.TEXT || edit.SCROLLBAR != W.LIVE.SCROLLBAR || edit.BUTTON != W.LIVE.BUTTON || edit.SPACING != W.LIVE.SPACING)
+    {
+      edit.PRESET = preset_of(edit);
+      W.LIVE = clamped(edit);
+      W.APPLY = true;
+    }
+    ImGui::Spacing();
+
+    ImGui::BeginDisabled(!dirty);
+    if (ImGui::Button("Save", ImVec2(unit * 6.0f, unit * 2.2f)))
+    {
+      std::string why;
+      if (save(W.PATH, W.LIVE, &why))
+      {
+        W.SAVED = W.LIVE;
+        W.NOTE = "Saved.";
+      }
+      else
+      {
+        W.NOTE = "Not saved: " + why;
+      }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Revert", ImVec2(unit * 6.0f, unit * 2.2f)))
+    {
+      W.LIVE = W.SAVED;
+      W.APPLY = true;
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Defaults", ImVec2(unit * 6.0f, unit * 2.2f)))
+    {
+      W.LIVE = platform_default();
+      W.APPLY = true;
+    }
+    if (ImGui::Button("Corpo colours...", ImVec2(unit * 11.0f, unit * 2.2f)))
+    {
+      Theme_Window_Open = true;
+    }
+
+    ImGui::Spacing();
+    ImGui::TextDisabled("%s", dirty ? "Not saved yet: Save keeps it for next time." : (W.NOTE.empty() ? "As kept." : W.NOTE.c_str()));
+    if (W.PATH.empty() == false)
+    {
+      ImGui::TextDisabled("%s", W.PATH.c_str());
+    }
+  }
+  ImGui::End();
+
+  if (open == false)
+  {
+    W.OPEN = false;
+    if (W.LIVE != W.SAVED)          // (closed without saving: what was kept comes back)
+    {
+      W.LIVE = W.SAVED;
+      W.APPLY = true;
+    }
+  }
 }
 
 static const ImWchar glyph_ranges[] =
@@ -397,7 +519,7 @@ int main(int argc, char **argv)
   ImGui_ImplOpenGL3_Init(glsl_version);
 
   // The default font is the first added (used by the buttons), then the console font.
-  io.Fonts->AddFontFromFileTTF(font_file_path(FONT_FILE::MONO_BOLD).c_str(), 18.0f);
+  ImFont *ui_font = io.Fonts->AddFontFromFileTTF(font_file_path(FONT_FILE::MONO_BOLD).c_str(), CONSOLE_FONT_SIZE);
   sdSysData.PANEL_CONTROL.FONT_CONSOLE = load_console_font(io, CONSOLE_FONT_SIZE);
   sdSysData.PANEL_CONTROL.FONT_CONSOLE_BOLD = load_console_variant(io, font_file_path(FONT_FILE::MONO_BOLD).c_str(), CONSOLE_FONT_SIZE);
   sdSysData.PANEL_CONTROL.FONT_CONSOLE_ITALIC = load_console_variant(io, font_file_path(FONT_FILE::MONO_ITALIC).c_str(), CONSOLE_FONT_SIZE);
@@ -442,21 +564,56 @@ int main(int argc, char **argv)
   terminal_screen.set_long_press(command_line.NO_TOUCH == false);
   terminal_screen.set_panel_border(false);       // (the console is the whole window: a border would only repeat its edge)
 
-  // The look handed down to the ImGui apps that run in a console: the style and colours just set, again whenever they change.
+  // The user's settings (settings.h): the sizes of the text, the scrollbars and the buttons, and the room between things.  What is on the screen
+  //  (applied) is what is handed down to the apps, with the style and colours just set, again whenever any of them changes.
+  SETTINGS_WINDOW settings_window;
+  settings_window.PATH = imterm_settings::settings_path();
+  imterm_settings::load(settings_window.PATH, settings_window.SAVED);
+  settings_window.LIVE = settings_window.SAVED;
+  imterm_settings::SETTINGS applied = settings_window.LIVE;
+  const ImGuiStyle base_style = ImGui::GetStyle();         // (the look rasfled has: the spacings are scaled from it)
+
   const auto share_theme = [&]()
   {
-    terminal_screen.set_theme(make_theme(sdSysData.PANEL_CONTROL.COLOR_SELECT, ImGui::GetStyle(), CONSOLE_FONT_SIZE));
+    terminal_screen.set_theme(make_theme(sdSysData.PANEL_CONTROL.COLOR_SELECT, ImGui::GetStyle(), applied.TEXT, applied.button_height()));
   };
-  share_theme();
+
+  const auto apply_settings = [&](const imterm_settings::SETTINGS &Settings)
+  {
+    applied = imterm_settings::clamped(Settings);
+    ImGuiStyle &style = ImGui::GetStyle();
+    style.ScrollbarSize = applied.SCROLLBAR;
+    style.ItemSpacing = ImVec2(base_style.ItemSpacing.x * applied.SPACING, base_style.ItemSpacing.y * applied.SPACING);
+    style.ItemInnerSpacing = ImVec2(base_style.ItemInnerSpacing.x * applied.SPACING, base_style.ItemInnerSpacing.y * applied.SPACING);
+    style.FramePadding = ImVec2(base_style.FramePadding.x * applied.SPACING, base_style.FramePadding.y * applied.SPACING);
+#if IMGUI_VERSION_NUM >= 19200
+    // (From ImGui 1.92 a font is drawn at the size given when it is bound: PushFont(font) means PushFont(font, font->LegacySize).  So the
+    //  size of the text is the fonts' LegacySize, and the base size for what has no font of its own pushed.)
+    for (ImFont *font : {ui_font, sdSysData.PANEL_CONTROL.FONT_CONSOLE, sdSysData.PANEL_CONTROL.FONT_CONSOLE_BOLD,
+                         sdSysData.PANEL_CONTROL.FONT_CONSOLE_ITALIC, sdSysData.PANEL_CONTROL.FONT_CONSOLE_BOLD_ITALIC})
+    {
+      if (font != nullptr)
+      {
+        font->LegacySize = applied.TEXT;
+      }
+    }
+    style.FontSizeBase = applied.TEXT;
+#else
+    applied.TEXT = CONSOLE_FONT_SIZE;        // (before ImGui 1.92 the size is fixed when the font is made)
+#endif
+    share_theme();
+  };
+  apply_settings(settings_window.LIVE);
 
   // The menu's "internal" items rasfled has: Corpo switches corpo mode (with its fade), Theme opens a small window to choose the color corpo mode
-  //  uses.  (The names are the ones the menu file keeps, so a menu made in rasfled works here.)
+  //  uses; and one it has not, Settings (imterm's own look: see settings.h).  (The names are the ones the menu file keeps, so a menu made in rasfled works here.)
   bool theme_window_open = false;
   terminal_screen.add_action("corpo", "Corpo", [&sdSysData]()
   {
     sdSysData.PANEL_CONTROL.COLOR_SELECT.toggle_void_color(sdSysData.PROGRAM_TIME.current_frame_time());
   });
   terminal_screen.add_action("theme", "Theme", [&theme_window_open]() { theme_window_open = true; });
+  terminal_screen.add_action("settings", "Settings", [&settings_window]() { settings_window.OPEN = true; });
 
   // The radial menu's items are kept in $XDG_CONFIG_HOME/imterm/radial_menu.json (or ~/.config/imterm/radial_menu.json); on Windows,
   //  in %APPDATA%\imterm\radial_menu.json.
@@ -479,6 +636,20 @@ int main(int argc, char **argv)
       terminal_screen.set_menu_file(std::string(home) + "/.config/imterm/radial_menu.json");
     }
 #endif
+  }
+
+  // A menu that imterm makes itself (there is no file yet) has Settings in it, so that the way to them can be found.  A menu the user has
+  //  already made is left as it is: Settings is an item they can add (Menu editor, "Settings").
+  {
+    const std::string &menu_file = terminal_screen.menu_config().file();
+    std::error_code not_found;
+    if (menu_file.empty() == false && std::filesystem::exists(menu_file, not_found) == false)
+    {
+      MENU_ENTRY settings_item;
+      settings_item.TYPE = MENU_ENTRY::TYPE_OF::INTERNAL;
+      settings_item.ACTION = "settings";
+      terminal_screen.menu_config().ITEMS.push_back(settings_item);
+    }
   }
 
   // The textures of an ImGui app running in a console (imgui_layer.h): plain OpenGL, made and changed between frames, the old binding put back.
@@ -604,6 +775,13 @@ int main(int argc, char **argv)
       share_theme();
     }
 
+    if (settings_window.APPLY)           // (between frames: a font size changed in the middle of one would be half in it)
+    {
+      settings_window.APPLY = false;
+      apply_settings(settings_window.LIVE);
+      awake_until = glfwGetTime() + STAY_AWAKE;
+    }
+
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
@@ -640,6 +818,10 @@ int main(int argc, char **argv)
     }
     ImGui::End();
 
+    if (settings_window.OPEN)
+    {
+      draw_settings_window(settings_window, theme_window_open);
+    }
     if (theme_window_open)
     {
       draw_theme_window(sdSysData, theme_window_open);

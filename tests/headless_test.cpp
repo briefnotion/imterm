@@ -18,6 +18,7 @@
 #include "../source/system.h"
 #include "../source/command_line.h"
 #include "../imterm_remote/imterm_theme.h"
+#include "../source/settings.h"
 #include "../source/screen4.h"
 #include "../source/widgets_terminal.h"
 #include "imterm_wire.h"
@@ -2338,6 +2339,104 @@ int main()
     run("clear; cat " + file + "; echo still_here_$((3+4))");
     check(screen_text().find("still_here_7") != std::string::npos, "sixel: without textures nothing is drawn and nothing breaks");
     run("clear");
+  }
+
+  // ---- The user's settings (settings.h): presets, limits, the file, and the button height in the theme.
+  {
+    using namespace imterm_settings;
+    const SETTINGS t = touch();
+    const SETTINGS m = mouse();
+    check(t.TEXT == 18.0f && t.SCROLLBAR == 20.0f && t.SPACING == 1.0f && t.PRESET == "touch", "settings: the touch preset is the look imterm has always had");
+    check(m.TEXT < t.TEXT && m.SCROLLBAR < t.SCROLLBAR && m.BUTTON < t.BUTTON && m.SPACING < t.SPACING && m.SCROLLBAR == 17.0f,
+          "settings: the mouse preset is smaller, with the scrollbar Windows makes");
+    check(t.button_height() == 41.0f && m.button_height() == 27.0f, "settings: a button's height in pixels is the text size times the factor");
+    check(preset_of(t) == "touch" && preset_of(m) == "mouse", "settings: a preset's numbers are known again");
+    SETTINGS odd = t;
+    odd.TEXT = 20.0f;
+    check(preset_of(odd) == "custom", "settings: other numbers are custom");
+
+    // The JSON, both ways.
+    SETTINGS back;
+    check(from_json(to_json(odd), back) && back == odd, "settings: a file written is read back the same");
+    SETTINGS custom;
+    custom.PRESET = "custom";
+    custom.TEXT = 22.0f;
+    custom.SCROLLBAR = 12.0f;
+    custom.BUTTON = 3.1f;
+    custom.SPACING = 1.5f;
+    check(from_json(to_json(custom), back) && back == custom, "settings: custom numbers are kept");
+
+    SETTINGS read = t;
+    check(from_json("{\n  \"version\": 1,\n  \"preset\": \"mouse\"\n}\n", read) && read == m, "settings: a file that only names the mouse preset gives the preset");
+    check(from_json("{\"preset\": \"touch\", \"text\": 24}", read) && read.TEXT == 24.0f && read.SCROLLBAR == 20.0f && read.PRESET == "touch",
+          "settings: a number overrides the preset, and the rest stays as it was");
+    check(from_json("{\"text\": 9999, \"scrollbar\": -5, \"button\": 100, \"spacing\": 0.01}", read) &&
+          read.TEXT == TEXT_MAX && read.SCROLLBAR == SCROLLBAR_MIN && read.BUTTON == BUTTON_MAX && read.SPACING == SPACING_MIN,
+          "settings: every number is held to what is allowed");
+    check(from_json("{\"text\": \"big\", \"scrollbar\": nan, \"button\": inf, \"zzz\": 4}", read) && read.TEXT == platform_default().TEXT &&
+          read.SCROLLBAR == platform_default().SCROLLBAR && read.BUTTON == platform_default().BUTTON,
+          "settings: words, nan, inf and unknown keys change nothing");
+    check(from_json("{\"preset\": \"gaming\"}", read) && read.PRESET == "custom", "settings: a preset that is not known is custom");
+    SETTINGS untouched = custom;
+    check(from_json("this is not json", untouched) == false && untouched == custom, "settings: what is not a JSON object is refused, and nothing changes");
+    check(from_json("", untouched) == false && from_json("[1,2]", untouched) == false && from_json("{\"text\": 3", untouched) == false,
+          "settings: empty, a list and a cut-off file are refused");
+
+    // The file.
+    const char *tmp = getenv("TMPDIR");
+    const std::string dir = std::string(tmp != nullptr && *tmp != '\0' ? tmp : "/tmp") + "/imterm_settings_test_" + std::to_string((long)getpid());
+    const std::string file = dir + "/imterm/settings.json";
+    SETTINGS loaded;
+    check(load(file, loaded) == false && loaded == platform_default(), "settings: no file gives the platform's default");
+    std::string why;
+    check(save(file, custom, &why) && load(file, loaded) && loaded == custom, "settings: saved (the folder made) and loaded again");
+    check(access((file + ".tmp").c_str(), F_OK) != 0, "settings: no temporary file is left behind");
+    check(save(file, odd, &why) && load(file, loaded) && loaded == odd, "settings: saved over");
+    {
+      FILE *bad = fopen(file.c_str(), "wb");
+      fputs("garbage", bad);
+      fclose(bad);
+    }
+    check(load(file, loaded) == false && loaded == platform_default(), "settings: a file that is garbage gives the default");
+    {
+      FILE *big = fopen(file.c_str(), "wb");
+      const std::string filler(70000, ' ');
+      fputs(("{\"text\": 30}" + filler).c_str(), big);
+      fclose(big);
+    }
+    check(load(file, loaded) == false, "settings: a file too big to be one of ours is not read");
+    check(save(file + "/below_a_file/settings.json", custom, &why) == false && why.empty() == false, "settings: a place that cannot be written says so");
+    check(save("", custom, &why) == false, "settings: nowhere to keep it says so");
+    {
+      std::string cleanup = "rm -rf '" + dir + "'";
+      if (system(cleanup.c_str()) != 0)
+      {
+        printf("  (could not remove %s)\n", dir.c_str());
+      }
+    }
+
+    // The button height in the theme.
+    ImGuiStyle plain;
+    imterm_theme::THEME theme = imterm_theme::from_style(plain);
+    check(theme.button_height(33.0f) == 33.0f, "theme: a host that says nothing leaves the app its own button height");
+    theme.NUMBERS[imterm_theme::N_BUTTON_HEIGHT] = 41.0f;
+    check(theme.button_height(33.0f) == 41.0f, "theme: the host's button height is used");
+    imterm_theme::THEME through;
+    check(imterm_theme::decode_payload(imterm_theme::encode_payload(theme).data(), imterm_theme::encode_payload(theme).size(), through) &&
+          through.button_height(33.0f) == 41.0f && through == theme, "theme: and it comes through the wire");
+    theme.NUMBERS[imterm_theme::N_BUTTON_HEIGHT] = 1.0e9f;
+    check(theme.button_height(33.0f) == 256.0f, "theme: a button is never more than 256 pixels, whoever asks");
+    theme.NUMBERS[imterm_theme::N_BUTTON_HEIGHT] = 0.4f;
+    check(theme.button_height(33.0f) == 33.0f, "theme: nor nothing at all");
+    imterm_theme::THEME old_host = imterm_theme::from_style(plain);
+    old_host.NUMBERS.resize((size_t)imterm_theme::N_BUTTON_HEIGHT);       // (a host from before: its list stops short of the new number)
+    check(old_host.button_height(33.0f) == 33.0f, "theme: an older host's shorter list leaves the app its own height");
+    ImGuiStyle target;
+    const float scrollbar = target.ScrollbarSize;
+    imterm_theme::THEME newer = imterm_theme::from_style(plain);
+    newer.NUMBERS[imterm_theme::N_BUTTON_HEIGHT] = 50.0f;
+    imterm_theme::apply_style(newer, target);
+    check(target.ScrollbarSize == plain.ScrollbarSize && scrollbar == plain.ScrollbarSize, "theme: applying the longer list to a style is as before");
   }
 
   printf("%d checks, %d failed\n", CHECKS, FAILS);

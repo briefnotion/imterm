@@ -65,6 +65,9 @@ back up. A change to the look is made in the host, and every program follows.
   does (`run_inside` in its `main.cpp`). Older ImGui makes the font once, before the host has said anything, so it keeps its own size. With the built-in font use
   `AddFontDefaultVector()` on 1.92 or newer (`AddFontDefault()` picks a bitmap or a scalable font from the size at that moment and logs an error when the
   host's size changes it later; the template does this).
+- **Button height is the host's, if it has one.** imterm's Settings window gives the height a button should be (a touch screen wants tall ones, a mouse does not). Use
+  `ImGui_ImplImterm_Theme().button_height(own)`: the host's height in pixels, or `own` (what you would have used) when there is no host or it has no opinion
+  (rasfled gives none). imicro and imweather do.
 - **Run it both ways** and test the logic without ImGui where you can (imweather keeps everything that is not drawing in a library with no
   ImGui in it, and tests that with no window).
 

@@ -14,11 +14,13 @@
 #include "screen4_helper.h"
 
 // The colours for an app's own drawing are the six roles rasfled hands out for each base colour, as they are this moment (a fade is in them).
-inline imterm_theme::THEME make_theme(COLOR_COMBOS &Colors, const ImGuiStyle &Style, float Font_Size)
+// Button_Height is how high the program would have its apps' buttons, in pixels (imterm's settings); 0: no opinion, the apps use their own.
+inline imterm_theme::THEME make_theme(COLOR_COMBOS &Colors, const ImGuiStyle &Style, float Font_Size, float Button_Height = 0.0f)
 {
   using namespace imterm_theme;
   THEME theme = from_style(Style);
   theme.FONT_SIZE = Font_Size;
+  theme.NUMBERS[(size_t)N_BUTTON_HEIGHT] = Button_Height;
   theme.BASES = BASE_COUNT;
   theme.ROLES_PER_BASE = ROLE_COUNT;
   for (int base = 0; base < BASE_COUNT; base++)

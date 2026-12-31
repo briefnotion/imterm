@@ -68,6 +68,8 @@ enum NUMBER_ID : int
   N_SCROLLBAR_SIZE, N_SCROLLBAR_ROUNDING, N_GRAB_MIN_SIZE, N_GRAB_ROUNDING, N_TAB_ROUNDING, N_TAB_BORDER_SIZE, N_SEPARATOR_TEXT_BORDER_SIZE,
   N_CURVE_TESSELLATION_TOL, N_CIRCLE_TESSELLATION_MAX_ERROR,
   N_ANTI_ALIASED_LINES, N_ANTI_ALIASED_LINES_USE_TEX, N_ANTI_ALIASED_FILL,        // (0 or 1)
+  N_BUTTON_HEIGHT,                                // the height of a button in pixels, as the host would have it (0: the host has no opinion).  Not a
+                                                  //  member of ImGui's style: an app's buttons are its own, and ask for it (button_height).
   N_COUNT
 };
 
@@ -166,6 +168,17 @@ struct THEME
   uint32_t BASES = 0;                           // the table of colours for drawing: BASES rows ...
   uint32_t ROLES_PER_BASE = 0;                  //  ... of this many (by BASE_ID and ROLE_ID); empty: default_theme()'s
   std::vector<uint32_t> ROLES;
+
+  // How high the host would have an app's buttons, in pixels: its number if it has one, else Fallback (what the app would have used).
+  //  Limited, so that a stranger's theme cannot make a button that is nothing or the whole screen.
+  float button_height(float Fallback) const
+  {
+    if ((size_t)N_BUTTON_HEIGHT < NUMBERS.size() && NUMBERS[(size_t)N_BUTTON_HEIGHT] >= 1.0f)
+    {
+      return std::min(256.0f, NUMBERS[(size_t)N_BUTTON_HEIGHT]);
+    }
+    return Fallback;
+  }
 
   bool has_roles() const { return BASES > 0 && ROLES_PER_BASE > 0 && ROLES.size() == (size_t)BASES * ROLES_PER_BASE; }
 
