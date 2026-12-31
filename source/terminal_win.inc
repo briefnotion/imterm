@@ -1,7 +1,7 @@
 // ***************************************************************************************
 //  imterm : terminal_win.inc   The part of TERMINAL that is a Windows pseudo console (ConPTY), included by terminal.cpp.
 //
-//  Taken from vtmux's session_win.inc (GPL-3, same author), which is Windows 10 version 1809 or later:
+//  Taken from vtmux's session_win.inc (same author), which is Windows 10 version 1809 or later:
 //    - The program runs on a pseudo console.  The console is a terminal of its own in between: it turns what the program draws into
 //      escape codes on a pipe, and keys go the other way on a second pipe.
 //    - The built-in pseudo console DROPS the DCS and APC strings of the ImGui layer (and Sixel, ReGIS); Windows Terminal's newer one,

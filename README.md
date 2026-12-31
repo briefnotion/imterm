@@ -416,10 +416,11 @@ Only ideas, nothing here is started. They are tied to the cyberdeck console, if 
 
 ## License
 
-imterm is free software under the **GNU General Public License, version 3** (see `LICENSE`), because it contains the vtmux engine (GPL-3).
-Parts and their licenses:
+imterm is free software under the **MIT License** (see `LICENSE`).
+Parts and where they come from:
 
-- `source/` (the widget, `regis_*.h`, `screen4_helper.*`): from rasfled2, MIT, Copyright (c) 2023 Brief; the changes here are GPL-3 with the rest.
-- `engine/src`, `engine/tests`: from vtmux, GPL-3 (`engine/LICENSE-vtmux`).  `engine/vtscreen/vtscreen.h`: vtscreen, MIT.
-- `imterm_remote/`: MIT, Copyright (c) 2026 Brief (its own `LICENSE`), so that an app of any license can link it.  The host side of the layer (`source/imgui_layer.*`) is GPL-3 with the rest.
+- `source/` (the widget, `regis_*.h`, `screen4_helper.*`): from rasfled2, MIT, Copyright (c) 2023 Brief.
+- `engine/src`, `engine/tests`: from vtmux (its own repository is GPL-3; its author releases this copy under MIT).  `engine/vtscreen/vtscreen.h`: vtscreen, MIT.
+- `imterm_remote/`: MIT, Copyright (c) 2026 Brief (its own `LICENSE`, so that it can be copied into an app as it is).
 - `third_party/imgui`: Dear ImGui, MIT, Copyright (c) 2014-2026 Omar Cornut (its own `LICENSE.txt`).
+- `third_party/openconsole`: Microsoft's OpenConsole, from Windows Terminal, MIT (its own `LICENSE`).

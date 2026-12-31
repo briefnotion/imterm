@@ -9,7 +9,7 @@
 //     conpty_probe open [OpenConsole.exe]    Windows Terminal's OpenConsole.exe (found under %LOCALAPPDATA%\vtmux\openconsole if no path)
 //
 // It prints a report, and writes the same to conpty_probe_report.txt in the current folder.  It changes nothing else.
-// The way OpenConsole is started is vtmux's (src/session_win.inc, GPL-3), which has it from Windows Terminal's src/winconpty (MIT).
+// The way OpenConsole is started is vtmux's (src/session_win.inc, same author), which has it from Windows Terminal's src/winconpty (MIT).
 //
 // Build, from a Developer prompt for Visual Studio:   cl /nologo /std:c++17 /EHsc /utf-8 /Fe:conpty_probe.exe tools\conpty_probe.cpp
 

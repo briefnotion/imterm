@@ -30,8 +30,8 @@ install -Dm644 "$ROOT/README.md" "$PKG/usr/share/doc/imterm/README.md"
   echo
   echo "Files: *"
   echo "Copyright: the imterm authors"
-  echo "License: GPL-3"
-  echo " On Debian systems the full text is in /usr/share/common-licenses/GPL-3."
+  echo "License: MIT"
+  sed 's/^$/./; s/^/ /' "$ROOT/LICENSE"
   echo
   echo "Files: third_party/imgui/*"
   echo "Copyright: 2014-2026 Omar Cornut"

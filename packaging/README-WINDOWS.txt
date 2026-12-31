@@ -39,5 +39,5 @@ Where things are
   IMTERM_OPENCONSOLE                    (environment) the path of another OpenConsole.exe, or "system" for the one built into Windows
   SHELL                                 (environment) the program a console runs, if not PowerShell
 
-Licences: LICENSE.txt (imterm, GPL-3), LICENSE-imgui.txt (Dear ImGui, MIT), LICENSE-glfw.txt (GLFW, zlib), OpenConsole-LICENSE.txt.
+Licences: LICENSE.txt (imterm, MIT), LICENSE-imgui.txt (Dear ImGui, MIT), LICENSE-glfw.txt (GLFW, zlib), OpenConsole-LICENSE.txt.
 Source: https://github.com/briefnotion/imterm
